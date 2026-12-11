@@ -59,3 +59,7 @@ server.exe
 
 # Local build artifacts (local-45/build.sh 的产物，不进仓库)
 /local-45/dist/
+
+# 编译产物（23MB），不进版本库
+/workbuddy2api.exe
+/data/
