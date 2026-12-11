@@ -159,6 +159,13 @@ type chatStatsReader struct {
 	thinkTokens int
 	hasThink    bool
 	errorFrame  bool
+	// 🔴 2026-12-11 用户：「WorkBuddy2API的请求上下文不会将模型的思考和回答都展示到
+	// 里面吗，我看只有提示词显示」。
+	// 原来注释写着「只取 delta.tool_calls 与 finish_reason，不为正文分配内存」——
+	// 于是面板只能看到发出去的 prompt，看不到模型回了什么、思考了什么。
+	// 现在把两段正文累积起来（上限见 contextMaxBytes），供「请求上下文」弹窗展示。
+	contentBuf   strings.Builder
+	reasoningBuf strings.Builder
 	// 上游 usage.quota（#305）：该 (账号, 模型) 24h 免费窗口的已用百分比与重置时刻。
 	// 只在免费/促销档模型上下发，付费档没有该对象。
 	quotaModel   string
@@ -264,6 +271,9 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		Choices []struct {
 			Delta struct {
 				ToolCalls []json.RawMessage `json:"tool_calls"`
+				// 正文与思考内容（用户要求面板里能看到模型回了什么）
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
@@ -294,6 +304,16 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		s.errorFrame = true
 	}
 	for _, c := range chunk.Choices {
+		// 累积正文与思考内容（用户要求「请求上下文」里能看到模型回了什么）。
+		// 上限用 contextMaxBytes 的一半，与 archiveContext 的截断口径保持一致，
+		// 避免一条超长回复把整个事件撑爆。
+		const _bodyCap = contextMaxBytes / 2
+		if c.Delta.Content != "" && s.contentBuf.Len() < _bodyCap {
+			s.contentBuf.WriteString(c.Delta.Content)
+		}
+		if c.Delta.ReasoningContent != "" && s.reasoningBuf.Len() < _bodyCap {
+			s.reasoningBuf.WriteString(c.Delta.ReasoningContent)
+		}
 		// 上游每帧都带 "tool_calls":[]（空数组），所以判据是长度而不是字段存在。
 		if len(c.Delta.ToolCalls) > 0 {
 			s.sawToolCalls = true
@@ -530,6 +550,14 @@ type requestTrace struct {
 
 // captureClientInfo 采集调用来源（客户端 IP + 截断后的 UA）。开关关闭时保持空串：
 // 来源信息比 token 计数敏感，是否落盘由 logging.request_client_info 决定。
+// setContext 把流式累积的回复合并进事件上下文（面板「请求上下文」展示用）。
+func (t *requestTrace) setContext(raw json.RawMessage, s *chatStatsReader) {
+	if t == nil {
+		return
+	}
+	t.context = s.mergeReply(raw)
+}
+
 func (t *requestTrace) captureClientInfo(r *http.Request) {
 	if t == nil || r == nil {
 		return
@@ -545,6 +573,49 @@ func (t *requestTrace) captureClientInfo(r *http.Request) {
 // 抬到 4MB：足够装下整份口径（实测最大 14 万字符 ≈ 280KB UTF-8）。
 // 内存侧由「只保留最近 N 条事件」兜底，不靠这个常量压体积。
 const contextMaxBytes = 4 << 20
+
+// mergeReply 把流式累积的正文与思考内容合并进事件的 context 字段。
+//
+// 2026-12-11 用户：「WorkBuddy2API的请求上下文不会将模型的思考和回答都展示到里面吗，
+// 我看只有提示词显示，这个更新下全部显示」。
+// archiveContext 只抓请求体（system / messages / prompt），响应侧的正文原来完全没留，
+// 面板自然只能看到提示词。这里在流结束时把两块补进同一个 JSON：
+//
+//	{"system":…, "messages":[…], "reply":"…", "reasoning":"…"}
+//
+// 两段各自受 contextMaxBytes 约束（parseSSELine 已按 1/2 上限截断累积）。
+func (s *chatStatsReader) mergeReply(raw json.RawMessage) json.RawMessage {
+	if s == nil {
+		return raw
+	}
+	reply := s.contentBuf.String()
+	reasoning := s.reasoningBuf.String()
+	if reply == "" && reasoning == "" {
+		return raw
+	}
+	obj := map[string]json.RawMessage{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			// 请求侧本来就没抓到上下文：单独造一份，至少留下回复
+			obj = map[string]json.RawMessage{}
+		}
+	}
+	if reasoning != "" {
+		if b, err := json.Marshal(reasoning); err == nil {
+			obj["reasoning"] = b
+		}
+	}
+	if reply != "" {
+		if b, err := json.Marshal(reply); err == nil {
+			obj["reply"] = b
+		}
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
 
 // archiveContext 从入站请求体里抽出会话上下文（system + messages，或出图/embedding
 // 的 prompt），供面板「请求事件日志」展开查看。开关关闭时调用方不调用本函数。
