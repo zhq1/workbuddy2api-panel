@@ -2567,6 +2567,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			cont.narrationOff = h.loadLive().NarrationOff
 			defer cont.Close()
 			stats := newChatStatsReaderSince(cont, st.start)
+			// 🔴 2026-12-11 用户：「请求上下文…只有提示词显示，这个更新下全部显示」。
+			// 流跑完后把累积的正文/思考补进事件的 context，面板才看得到模型回了什么。
+			// defer 放在这里：无论正常结束还是中途出错，已收到的部分都要留下。
+			if _tr := requestTraceFrom(r); _tr != nil {
+				defer func() { _tr.setContext(_tr.context, stats) }()
+			}
 			// gateway_hint（SSE）：成功状态 200 已开流，中途 error 帧透传时附加
 			// hint 字段（hintFn 惰性求值——正常流零开销，只有真撞到 error 帧才
 			// 组装请求上下文做判定）。

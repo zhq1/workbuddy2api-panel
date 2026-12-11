@@ -6286,6 +6286,11 @@ function renderEventContext(ctx) {
   if (ctx.system != null) parts.push(block('system', textOf(ctx.system)));
   if (ctx.prompt != null) parts.push(block('prompt', textOf(ctx.prompt)));
   (ctx.messages || []).forEach(m => parts.push(block((m && m.role) || '?', textOf(m && m.content))));
+  // 🔴 2026-12-11 用户：「请求上下文不会将模型的思考和回答都展示到里面吗，
+  // 我看只有提示词显示」。后端现在会带上 reasoning / reply 两段，
+  // 这里渲染在消息之后，思考在前（它是模型内部的推理过程）。
+  if (ctx.reasoning != null && ctx.reasoning !== '') parts.push(block('reasoning（思考）', textOf(ctx.reasoning)));
+  if (ctx.reply != null && ctx.reply !== '') parts.push(block('assistant（回答）', textOf(ctx.reply)));
   return '<div class="ev-ctx">' + parts.join('') + '</div>';
 }
 
