@@ -550,6 +550,56 @@ type requestTrace struct {
 
 // captureClientInfo 采集调用来源（客户端 IP + 截断后的 UA）。开关关闭时保持空串：
 // 来源信息比 token 计数敏感，是否落盘由 logging.request_client_info 决定。
+// setContextFromResponse 把**非流式**聚合响应里的正文与思考并入事件上下文。
+//
+// 2026-12-11 用户：「你测试是sse？我看有，但是实际使用时post，就没有」。
+// 根因：mergeReply 只服务流式（chatStatsReader 累积 delta.content）。
+// 非流式走的是另一条路 —— 上游流聚合成一个完整 resp 对象后直接 writeJSON，
+// 全程没有 chatStatsReader，contentBuf 永远是空的。
+func (t *requestTrace) setContextFromResponse(resp map[string]any) {
+	if t == nil || resp == nil {
+		return
+	}
+	// 不能复用 browserCompleteAggregateText：它带 `browserCompleteDirectiveOnly`
+	// 过滤，只对「指令型」回复返回非空，普通回答一律返回 ""（实测踩过）。
+	// 这里要的是**任意**正文，直接按 OpenAI 结构取。
+	reply, reasoning := "", ""
+	if choices, _ := resp["choices"].([]any); len(choices) > 0 {
+		if c, _ := choices[0].(map[string]any); c != nil {
+			if msg, _ := c["message"].(map[string]any); msg != nil {
+				if s, _ := msg["content"].(string); s != "" {
+					reply = s
+				}
+				if s, _ := msg["reasoning_content"].(string); s != "" {
+					reasoning = s
+				}
+			}
+		}
+	}
+	if reply == "" && reasoning == "" {
+		return
+	}
+	obj := map[string]json.RawMessage{}
+	if len(t.context) > 0 {
+		if err := json.Unmarshal(t.context, &obj); err != nil {
+			obj = map[string]json.RawMessage{}
+		}
+	}
+	if reasoning != "" {
+		if b, err := json.Marshal(reasoning); err == nil {
+			obj["reasoning"] = b
+		}
+	}
+	if reply != "" {
+		if b, err := json.Marshal(reply); err == nil {
+			obj["reply"] = b
+		}
+	}
+	if out, err := json.Marshal(obj); err == nil {
+		t.context = out
+	}
+}
+
 // setContext 把流式累积的回复合并进事件上下文（面板「请求上下文」展示用）。
 func (t *requestTrace) setContext(raw json.RawMessage, s *chatStatsReader) {
 	if t == nil {

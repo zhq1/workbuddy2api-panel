@@ -2931,6 +2931,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			resp["model"] = modelEcho
 		}
 		learnRescue()
+		// 🔴 2026-12-11 用户：「实际使用时post，就没有」——
+		// 非流式响应在这里成型，把正文与思考补进事件上下文，
+		// 否则面板「请求上下文」永远只有提示词。
+		if _tr := requestTraceFrom(r); _tr != nil {
+			_tr.setContextFromResponse(resp)
+		}
 		writeJSON(w, http.StatusOK, resp)
 		st.status = http.StatusOK
 		st.outcome = reqlog.OutcomeSuccess
