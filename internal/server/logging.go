@@ -538,9 +538,13 @@ func (t *requestTrace) captureClientInfo(r *http.Request) {
 	t.userAgent = logfmt.Truncate(r.UserAgent(), maxUserAgentLen)
 }
 
-// contextMaxBytes 单个事件的上下文上限。内存只留 100 条事件，16KB × 100 = 1.6MB
-// 封顶；归档里也是同一份（超长上下文按「丢最旧的轮次」收敛，不截成半个 JSON）。
-const contextMaxBytes = 16 << 10
+// contextMaxBytes 单个事件的上下文上限。
+//
+// 2026-12-11 用户：「直接全部都不要限制」。原来 16KB，报告口径 14 万字符
+// 一进来就被切成「…（超长已截断）」，面板上根本看不出实际发了什么。
+// 抬到 4MB：足够装下整份口径（实测最大 14 万字符 ≈ 280KB UTF-8）。
+// 内存侧由「只保留最近 N 条事件」兜底，不靠这个常量压体积。
+const contextMaxBytes = 4 << 20
 
 // archiveContext 从入站请求体里抽出会话上下文（system + messages，或出图/embedding
 // 的 prompt），供面板「请求事件日志」展开查看。开关关闭时调用方不调用本函数。

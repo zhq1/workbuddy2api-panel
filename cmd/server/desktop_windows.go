@@ -179,11 +179,21 @@ func prepareDesktopUI() {
 		procFreeConsole.Call()
 	}
 
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		dir = os.TempDir()
+	// 🔴 2026-12-10 本地改动（用户：「将这个项目的文件和相关日志文件等等都放到本项目中，
+	// 方便我管理」）：日志改写到**程序所在目录的 ../data/workbuddy2api**，
+	// 与 lottery-simulator 的数据目录统一，不再散落到 %APPDATA%。
+	// 取不到 exe 路径时回退原逻辑，避免在异常环境下直接失效。
+	logDir := ""
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		logDir = filepath.Clean(filepath.Join(filepath.Dir(exePath), "..", "data", "workbuddy2api"))
 	}
-	logDir := filepath.Join(dir, "workbuddy2api")
+	if logDir == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			dir = os.TempDir()
+		}
+		logDir = filepath.Join(dir, "workbuddy2api")
+	}
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return
 	}
