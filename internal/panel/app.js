@@ -6278,21 +6278,61 @@ function eventEffortPill(eff, req, hasReq) {
 // renderEventContext 把一次请求的会话上下文渲染成「角色 + 原文」块。
 // 只认 archiveContext 写出的三种键（system / messages / prompt）；content 是数组的
 // 多模态块原样 JSON 展示——拆开反而丢掉结构。
+/* 请求上下文可能非常大：WorkBuddy 一次请求会带整段会话，实测单条 user 上百万字符。
+   全部内联进弹窗 = 拼一个几 MB 的字符串 + 建同等大小的文本节点，点开就卡死/爆内存
+   （与彩票项目「完整对话流」是同一个病）。
+   规则：单块 > 2 万字符、或本次内联总量 > 20 万字符时**只渲染按钮**，
+   点开才把文本塞进 DOM；内容一个字都不删，也可以直接下载 .txt。
+   文本留在内存里的 evCtxTexts 里（按块），不进 HTML 属性 —— 否则属性会被复制一份。 */
+const EV_CTX_BLOCK_LIMIT = 20000;
+const EV_CTX_TOTAL_LIMIT = 200000;
+let evCtxTexts = [];
+
+function fmtChars(n) {
+  const v = Number(n || 0);
+  if (v < 1000) return v + ' 字符';
+  if (v < 1024 * 1024) return (v / 1000).toFixed(0) + ' 千字符';
+  return (v / 1024 / 1024).toFixed(1) + ' M 字符';
+}
+
 function renderEventContext(ctx) {
+  evCtxTexts = [];
   if (!ctx) return '<div class="ev-ctx-empty">本次请求没有记录上下文（在「配置 → 日志」打开「记录请求上下文」后新产生的请求才有）</div>';
   const textOf = c => typeof c === 'string' ? c : (c == null ? '' : JSON.stringify(c, null, 2));
   const block = (role, text) => '<div class="ev-ctx-msg"><span class="ev-ctx-role">' + esc(role) + '</span><pre>' + esc(text) + '</pre></div>';
   const parts = [];
-  if (ctx.system != null) parts.push(block('system', textOf(ctx.system)));
-  if (ctx.prompt != null) parts.push(block('prompt', textOf(ctx.prompt)));
-  (ctx.messages || []).forEach(m => parts.push(block((m && m.role) || '?', textOf(m && m.content))));
+  let budget = EV_CTX_TOTAL_LIMIT;
+  const push = (role, text) => {
+    const body = String(text == null ? '' : text);
+    if (body.length > EV_CTX_BLOCK_LIMIT || body.length > budget) {
+      const idx = evCtxTexts.push(body) - 1;
+      parts.push(
+        '<div class="ev-ctx-msg ev-ctx-lazy"><span class="ev-ctx-role">' + esc(role) + '</span>' +
+        '<div class="ev-ctx-lazy-box"><span class="ev-ctx-lazy-note">' + esc(fmtChars(body.length)) +
+        ' · 已折叠（内容不删，点开才进页面）</span>' +
+        '<span class="ev-ctx-lazy-actions">' +
+        '<button type="button" data-ctx-load="' + idx + '">点此加载</button>' +
+        '<button type="button" data-ctx-dl="' + idx + '">⬇ 下载 .txt</button>' +
+        '</span><pre hidden></pre></div></div>'
+      );
+      return;
+    }
+    budget -= body.length;
+    parts.push(block(role, body));
+  };
+  if (ctx.system != null) push('system', textOf(ctx.system));
+  if (ctx.prompt != null) push('prompt', textOf(ctx.prompt));
+  (ctx.messages || []).forEach(m => push((m && m.role) || '?', textOf(m && m.content)));
   // 🔴 2026-12-11 用户：「请求上下文不会将模型的思考和回答都展示到里面吗，
   // 我看只有提示词显示」。后端现在会带上 reasoning / reply 两段，
   // 这里渲染在消息之后，思考在前（它是模型内部的推理过程）。
-  if (ctx.reasoning != null && ctx.reasoning !== '') parts.push(block('reasoning（思考）', textOf(ctx.reasoning)));
-  if (ctx.reply != null && ctx.reply !== '') parts.push(block('assistant（回答）', textOf(ctx.reply)));
+  if (ctx.reasoning != null && ctx.reasoning !== '') push('reasoning（思考）', textOf(ctx.reasoning));
+  if (ctx.reply != null && ctx.reply !== '') push('assistant（回答）', textOf(ctx.reply));
   return '<div class="ev-ctx">' + parts.join('') + '</div>';
 }
+
+/* 折叠块的「加载 / 下载」由下面的 evCtxBody 统一处理器处理（同一元素只能有一个
+   onclick，写两处会互相覆盖 —— 第一版就踩了这个坑）。 */
 
 // 事件行点击打开上下文弹窗。挂 tbody 一次，重渲染后照样有效。
 if ($('eventTableBody')) $('eventTableBody').onclick = ev => {
@@ -6326,6 +6366,37 @@ function deriveEventExecutor(ua) {
   if (l.includes('openai') || l.includes('python')) return 'OpenAIClient';
   return 'WorkBuddyExecutor';
 }
+
+// 折叠块的「加载 / 下载」：文本留在 evCtxTexts 里，点开才进 DOM；下载走 Blob。
+function handleCtxLazyClick(ev) {
+  const loadBtn = ev.target.closest('[data-ctx-load]');
+  const dlBtn = ev.target.closest('[data-ctx-dl]');
+  if (!loadBtn && !dlBtn) return false;
+  const btn = loadBtn || dlBtn;
+  const idx = Number(loadBtn ? btn.dataset.ctxLoad : btn.dataset.ctxDl);
+  const text = evCtxTexts[idx] || '';
+  if (loadBtn) {
+    const box = btn.closest('.ev-ctx-lazy-box');
+    if (!box) return true;
+    const pre = box.querySelector('pre');
+    if (pre) { pre.textContent = text; pre.hidden = false; }
+    const acts = box.querySelector('.ev-ctx-lazy-actions');
+    if (acts) acts.remove();
+    return true;
+  }
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'request-context-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return true;
+}
+if ($('evCtxBody')) $('evCtxBody').onclick = handleCtxLazyClick;
+
 
 // 筛选下拉记住上次选择（issue #160）：日志范围和状态是长期偏好，模型/来源是一次性
 // 查询——后者每次都会按当前归档重建选项，记住反而容易指向已不存在的事件。
