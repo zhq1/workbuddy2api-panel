@@ -43,6 +43,14 @@ docs/
 
 # Windows binaries
 /wb2api.exe
+
+# 🔴 2026-12-14：本目录的 exe 与备份常带运行期产物（配置备份里有 api_key/token），
+# 一律不进版本库 —— 之前 `*` 只覆盖了 /wb2api.exe，workbuddy2api.exe.pre-v7.bak
+# 这类「升级前备份」会被 git add -A 一起收进来（实测一次提交里塞了 7 个 exe + 一份
+# 带密钥的 config.json.bak）。用前缀匹配而非 *.exe，避免误伤将来真需要入库的脚本。
+/workbuddy2api.exe*
+*.bak
+/models-live-check.json
 /login.exe
 /credit.exe
 

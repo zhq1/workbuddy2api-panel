@@ -36,10 +36,17 @@ func TestArchiveContextExtractsOnlyConversation(t *testing.T) {
 }
 
 // 超预算时丢最旧的轮次，最近的对话必须留着，且输出仍是合法 JSON。
+//
+// 🔴 2026-12-14：之前用 20 × 4 KB（≈82 KB）造「超预算」，而上限早在
+// `4ec848e` 就从 16 KB 提到了 4 MB —— 于是这 20 条**根本不超**，全部保留，
+// 用例恒红（红的是用例没跟上常量，不是收敛逻辑坏了）。改成按上限成比例造数据：
+// 每条 = 上限的 1/4，共 6 条 ≈ 1.5 倍上限，必然触发丢弃。
 func TestArchiveContextDropsOldestWhenTooLarge(t *testing.T) {
-	big := strings.Repeat("x", 4096)
+	per := contextMaxBytes / 4
+	big := strings.Repeat("x", per)
+	const total = 6 // 6 × (上限/4) = 1.5 倍上限
 	var msgs []string
-	for i := 0; i < 20; i++ {
+	for i := 0; i < total; i++ {
 		msgs = append(msgs, `{"role":"user","content":"`+big+`"}`)
 	}
 	body := []byte(`{"messages":[` + strings.Join(msgs, ",") + `]}`)
@@ -51,8 +58,8 @@ func TestArchiveContextDropsOldestWhenTooLarge(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("收敛后仍须是合法 JSON: %v", err)
 	}
-	if n := len(got["messages"].([]any)); n == 0 || n >= 20 {
-		t.Fatalf("应保留最近若干条（1..19），得到 %d", n)
+	if n := len(got["messages"].([]any)); n == 0 || n >= total {
+		t.Fatalf("应保留最近若干条（1..%d），得到 %d", total-1, n)
 	}
 }
 

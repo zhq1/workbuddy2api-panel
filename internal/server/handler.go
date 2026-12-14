@@ -1261,6 +1261,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// 网关私有联网开关 web_search:true（网页 AI 对话用）：探测→检索→结果注入。
+	// 增强后的 body 已剥离该字段；不发该字段的请求零开销、零行为变化。
+	body = h.augmentChatWebSearch(r.Context(), body)
+	// peek.Model 在增强前解析过：增强只动 messages 与私有字段，不动 model。
+
 	// 会话上下文（面板「请求事件日志」展开看）：/messages 与 /responses 都先转成
 	// chat 体再进来，所以这一处就覆盖三条入站协议。开关关时为零值 nil，不落盘。
 	if h.loadLive().RecordContext {

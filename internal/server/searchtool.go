@@ -389,3 +389,37 @@ func webSearchContext(items []string) string {
 		"检索不到或互相矛盾的细节不要当成事实。\n\n" +
 		strings.Join(items, "\n\n")
 }
+
+// chatWebSearchField 是网关私有的「本请求要联网」开关（网页 AI 对话用）。
+// 刻意不叫 web_search 的工具声明形状：那样会被 prepareBody 透传给上游，
+// 而上游对未知 function 工具的行为未取证。私有布尔字段由网关消费后**剥离**，
+// 上游看到的仍是一条普通 chat 请求。
+const chatWebSearchField = "web_search"
+
+// augmentChatWebSearch 处理 chat/completions 的私有联网开关：
+//   - 字段不存在 / 非 true：原样返回 body，零开销（所有既有客户端不受影响）；
+//   - 为 true：走 searchAugment（探测→检索→结果注入），随后把私有字段删掉；
+//   - 探测/检索失败：searchAugment 返回 nil → 仍删掉字段、按普通对话继续（联网是加分项）。
+//
+// 返回 (新 body, 是否触发了增强)。调用方用返回值替换请求体。
+func (h *Handler) augmentChatWebSearch(ctx context.Context, body []byte) []byte {
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
+		return body // JSON 合法性由调用方在更早处校验，这里只做防御
+	}
+	on, ok := obj[chatWebSearchField].(bool)
+	if !ok || !on {
+		return body
+	}
+	// 先剥私有字段，再克隆一份给 searchAugment——避免增强后的 body 仍带着它。
+	delete(obj, chatWebSearchField)
+	clean, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	augmented, _ := h.searchAugment(ctx, clean, serverSearchTool{Name: webSearchToolName, MaxUses: webSearchMaxUses})
+	if augmented == nil {
+		return clean // 联网失败/未命中：仍按普通对话，但不把私有字段透传
+	}
+	return augmented
+}

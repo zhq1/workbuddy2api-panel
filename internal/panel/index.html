@@ -1219,6 +1219,144 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 .exp-batches { display: flex; flex-wrap: wrap; gap: 3px 16px; margin-top: 3px;
   font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 
+/* ── AI 对话 ────────────────────────────────────────────────────────
+   调用本网关 /v1/chat/completions（本机接口），模型/思考档位/鉴权全部走网关规则。
+   布局：消息流占满可用高度；模型/专家/思考/上下文/附件等参数集中在输入框上方的一行，
+   让对话区拿到最大空间。窄屏时参数行自动换行。 */
+.chat-layout { display: flex; flex-direction: column; height: calc(100vh - 96px); min-height: 520px; }
+.chat-params {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px;
+  padding: 11px 14px; margin-bottom: 12px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+/* 参数项自适应：每列按内容给下限宽度，flex 只在有富余时拉伸；hint 用
+   max-width + 强制不换行 + 省略号，防止窄列里中文逐字竖排（截图里的症状）。 */
+.chat-fld {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 0 1 auto; min-width: 132px; max-width: 260px;
+}
+.chat-fld label {
+  font-size: 11px; font-weight: 650; color: var(--ink-2); letter-spacing: .01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chat-fld select, .chat-fld input[type=text] { width: 100%; min-width: 132px; max-width: 240px; }
+.chat-fld.chat-grow { flex: 1 1 200px; min-width: 180px; max-width: none; }
+.chat-fld.chat-grow input[type=text] { width: 100%; max-width: none; }
+.chat-fld .hint {
+  font-size: 10.5px; color: var(--ink-3); line-height: 1.35;
+  max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chat-models-stat { font-size: 10.5px; color: var(--ink-3); }
+/* 附件列：按钮固定宽度，不参与拉伸，避免被挤成竖排 */
+.chat-fld.chat-file-fld { flex: 0 0 132px; min-width: 132px; }
+.chat-drop { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chat-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-file .chat-fname { max-width: 150px; }
+.chat-file {
+  display: flex; align-items: center; gap: 7px; padding: 5px 7px;
+  background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 7px;
+  font-size: 11.5px; min-width: 0;
+}
+.chat-file .chat-fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chat-file .chat-fsize { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.chat-file button { padding: 0 4px; min-width: 20px; height: 20px; font-size: 14px; line-height: 1; }
+.chat-drop {
+  padding: 5px 10px; text-align: center; cursor: pointer; white-space: nowrap;
+  border: 1px dashed var(--line); border-radius: 8px; color: var(--ink-3); font-size: 11px;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.chat-drop:hover, .chat-drop.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.chat-drop input[type=file] { display: none; }
+
+/* 历史会话（默认折叠） */
+.chat-history {
+  margin-bottom: 10px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); font-size: 12px;
+}
+.chat-history > summary {
+  cursor: pointer; padding: 8px 14px; color: var(--ink-2); font-weight: 600;
+  list-style: none; user-select: none;
+}
+.chat-history > summary::-webkit-details-marker { display: none; }
+.chat-history > summary::before { content: '▸ '; color: var(--ink-3); }
+.chat-history[open] > summary::before { content: '▾ '; }
+.chat-history .cnt {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-3); font: 600 10.5px var(--mono);
+}
+.chat-hist-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 12px; }
+.chat-hist-item {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 260px;
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--surface-2); color: var(--ink-2); cursor: pointer;
+}
+.chat-hist-item.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.chat-hist-item .t {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;
+}
+.chat-hist-item .x { color: var(--ink-3); padding: 0 2px; }
+.chat-hist-item .x:hover { color: var(--bad); }
+.chat-hist-empty { color: var(--ink-3); padding: 2px 0 4px; }
+/* 消息操作按钮（编辑 / 重新生成） */
+.chat-msg .ops { display: inline-flex; gap: 4px; margin-left: 8px; }
+.chat-msg .ops button {
+  font-size: 10.5px; padding: 1px 6px; min-height: 20px; height: 20px;
+  border-radius: 5px; color: var(--ink-3);
+}
+.chat-msg .ops button:hover { color: var(--accent); border-color: var(--accent); }
+
+.chat-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.chat-msgs {
+  display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 240px;
+  overflow-y: auto; padding: 18px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 12px;
+}
+.chat-empty { margin: auto; text-align: center; color: var(--ink-3); padding: 30px 16px; }
+.chat-empty .big { font-size: 30px; margin-bottom: 10px; opacity: .5; }
+.chat-empty .t { font-size: 13.5px; color: var(--ink-2); margin-bottom: 5px; }
+.chat-empty .s { font-size: 12px; }
+.chat-empty code { color: var(--accent); }
+.chat-msg { display: flex; gap: 10px; align-items: flex-start; max-width: 100%; }
+.chat-msg .who {
+  flex: none; width: 26px; height: 26px; border-radius: 7px; display: inline-flex;
+  align-items: center; justify-content: center; font: 700 11px var(--sans);
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2);
+}
+.chat-msg.user .who { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
+.chat-msg .body { min-width: 0; flex: 1; }
+.chat-msg .lbl { font-size: 11px; font-weight: 650; color: var(--ink-3); margin-bottom: 3px; }
+.chat-bubble {
+  display: inline-block; max-width: 100%; padding: 9px 13px; border-radius: 9px;
+  background: var(--surface-2); border: 1px solid var(--line-soft);
+  font-size: 13.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.chat-msg.user .chat-bubble { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 24%, var(--line)); }
+.chat-think {
+  margin-bottom: 8px; padding: 8px 11px; border-radius: 8px;
+  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 24%, var(--line));
+  font-size: 12px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.chat-think summary { cursor: pointer; color: var(--warn); font-weight: 650; font-size: 11.5px; }
+.chat-think .thought { margin-top: 6px; }
+.chat-msg.warn .chat-bubble { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 30%, var(--line)); color: var(--ink); }
+.chat-caret { display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: chatblink 1s steps(2, start) infinite; }
+@keyframes chatblink { 50% { opacity: 0; } }
+.chat-composer {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 12px 14px;
+}
+.chat-composer textarea {
+  width: 100%; min-height: 68px; max-height: 180px; resize: vertical;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--ink); padding: 9px 11px; font: 13.5px/1.6 var(--sans);
+}
+.chat-composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat-composer .row { display: flex; align-items: center; gap: 8px; margin-top: 9px; flex-wrap: wrap; }
+.chat-composer .row .grow { flex: 1; }
+.chat-composer .usage { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) { .chat-layout { height: auto; min-height: 0; } .chat-msgs { height: 52vh; flex: none; } .chat-fld select, .chat-fld input[type=text] { min-width: 120px; } }
+
 </style>
 </head>
 <body>
@@ -1254,6 +1392,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8.2 7.2 9.9l3.3-3.6"/></svg>
         任务中心</a></li>
       <li class="nav-sec">模型与路由</li>
+      <li><a href="#chat" data-view="chat">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 3.5h11v7h-6L4.5 13v-2.5h-2z"/><path d="M5.5 7h5M5.5 5.5h3"/></svg>
+        AI 对话</a></li>
       <li><a href="#models" data-view="models">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="5" height="5" rx="1.2"/><rect x="9" y="2.5" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><path d="M9.5 11.5h4M11.5 9.5v4"/></svg>
         模型与档位</a></li>
@@ -1306,6 +1447,81 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3.5v9M3.5 8h9"/></svg>
       </button>
     </div>
+
+    <!-- AI 对话（调用本网关 /v1/chat/completions，模型与鉴权走网关规则） -->
+    <section class="view" id="view-chat" hidden>
+      <div class="chat-layout">
+        <div class="chat-main">
+          <div class="chat-msgs" id="chatMsgs" aria-live="polite">
+            <div class="chat-empty" id="chatEmpty">
+              <div class="big">◇</div>
+              <div class="t">与模型对话</div>
+              <div class="s">下方选模型与专家，输入内容回车发送（Shift+Enter 换行）。<br>调用的是本机网关 <code>/v1/chat/completions</code>。</div>
+            </div>
+          </div>
+          <!-- 历史会话：默认折叠，展开可切换/关闭 -->
+          <details class="chat-history" id="chatHistory">
+            <summary>历史会话 <span class="cnt" id="chatHistCount">0</span></summary>
+            <div class="chat-hist-list" id="chatHistList"></div>
+          </details>
+          <div class="chat-composer">
+            <!-- 参数条：全部集中在输入框上方，最大化上方对话空间 -->
+            <div class="chat-params">
+              <div class="chat-fld">
+                <label for="chatModel">模型</label>
+                <select id="chatModel"><option value="">加载中…</option></select>
+                <div class="hint chat-models-stat" id="chatModelsStat" title="模型来自网关 /v1/models">正在读取 /v1/models…</div>
+              </div>
+              <div class="chat-fld">
+                <label for="chatExpert">常用专家</label>
+                <select id="chatExpert"><option value="">通用助手</option></select>
+              </div>
+              <div class="chat-fld">
+                <label for="chatWeb">联网搜索</label>
+                <select id="chatWeb">
+                  <option value="1" selected>开启（默认）</option>
+                  <option value="0">关闭</option>
+                </select>
+                <div class="hint" title="开启时网关代为联网检索再作答；查询免费">联网检索再作答</div>
+              </div>
+              <div class="chat-fld">
+                <label for="chatEffort">思考强度</label>
+                <select id="chatEffort"><option value="__default__">跟随模型默认</option></select>
+                <div class="hint" id="chatEffortHint" title="档位由所选模型决定；关闭思考需模型支持">档位由模型决定</div>
+              </div>
+              <div class="chat-fld">
+                <label for="chatCtx">上下文长度</label>
+                <select id="chatCtx"><option value="">跟随模型（300K）</option></select>
+                <div class="hint" id="chatCtxHint" title="档位来自模型 context_window.supported">支持 300K/600K/1M</div>
+              </div>
+              <div class="chat-fld chat-grow">
+                <label for="chatSys">系统提示词（可选，叠加在专家之上）</label>
+                <input type="text" id="chatSys" placeholder="留空则用网关默认提示词">
+              </div>
+              <div class="chat-fld chat-file-fld">
+                <label>附件 <span class="hint" id="chatFileCount">0</span></label>
+                <div class="chat-drop" id="chatDrop" role="button" tabindex="0" aria-label="选择要上传的文件" title="选择或拖入文件；图片走多模态，文本随消息发送">
+                  选择或拖入文件
+                  <input type="file" id="chatFileInput" multiple accept="image/*,.txt,.md,.json,.jsonl,.csv,.log,.yaml,.yml,.xml,.html,.css,.js,.go,.py,.sh">
+                </div>
+              </div>
+            </div>
+            <div class="chat-files" id="chatFiles"></div>
+            <div class="hint" style="margin-top:4px">图片走多模态，文本文件随消息发送；单文件 ≤ 5MB、最多 10 个、总量 ≤ 20MB。</div>
+            <textarea id="chatInput" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" aria-label="消息输入" style="margin-top:8px"></textarea>
+            <div class="row">
+              <span class="usage" id="chatUsage"></span>
+              <span class="grow"></span>
+              <button type="button" class="ghost xs" id="chatNew" title="新建会话（当前会话会保存到历史）">新建</button>
+              <button type="button" class="ghost xs" id="chatClose" title="关闭并删除当前会话">关闭会话</button>
+              <button type="button" class="ghost xs" id="chatClear" title="清空当前对话消息（保留会话）">清空消息</button>
+              <button type="button" class="ghost xs" id="chatStop" title="停止生成" hidden>停止</button>
+              <button type="button" class="primary" id="chatSend">发送</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- 账号池 -->
     <section class="view" id="view-accounts">

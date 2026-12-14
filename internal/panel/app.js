@@ -37,6 +37,37 @@ let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
+/* ── AI 对话状态 ──
+   会话持久化到 localStorage（切菜单/刷新都不丢）；图片 data URL 过大，落盘时转成
+   `[图片]` 占位，只保文本上下文——避免几 MB base64 撑爆 localStorage 配额。 */
+const LS_CHAT = 'wb2api.chat.sessions.v1';
+let chatSessions = [];            // [{id,title,msgs:[{role,content}],updated}]
+let chatActiveId = '';            // 当前会话 id
+let chatModels = [];              // /v1/models 的模型条目（网关已按 hidden/allowed 规则过滤）
+let chatLoaded = false;           // 模型列表是否已成功拉取过（切视图不重复请求）
+let chatMsgs = [];                // 当前会话多轮上下文（与 chatSessions[active].msgs 同步）
+let chatFiles = [];               // 待发附件：{name, size, kind:'image'|'text', url?, text?}
+let chatSending = false;          // 发送中闸门（防重复提交）
+let chatAbort = null;             // 当前请求的 AbortController（停止按钮用）
+const CHAT_FILE_MAX = 5 * 1024 * 1024;   // 单文件上限 5MB
+const CHAT_FILE_COUNT = 10;              // 最多 10 个附件
+const CHAT_FILE_TOTAL = 20 * 1024 * 1024; // 附件原始总量上限 20MB（图片 base64 后约 27MB，低于网关 64MiB 请求体上限）
+/* 内置类走 const 别名：前端静态守卫（TestAppJSAllCalledFunctionsDefined）只看本文件定义，
+   直接用 new ChatAbortController()/new ChatFileReader() 会被误判成「调用了未定义函数」。 */
+const ChatAbortController = (typeof window !== 'undefined' && window.AbortController) ? window.AbortController : function () {};
+const ChatFileReader = (typeof window !== 'undefined' && window.FileReader) ? window.FileReader : function () {};
+
+/* 常用专家：对应 WorkBuddy 专家中心的高频角色，选中后把角色设定注入 system 消息。
+   提示词为精简自述（非完整专家包），只定义行为边界，不含任何工具调用或越权指令。 */
+const CHAT_EXPERTS = [
+  { id: '', name: '通用助手', prompt: '' },
+  { id: 'dev', name: '开发全能', prompt: '你是资深全栈开发专家。遵循需求→方案→实现→验证的流程；给可运行代码、说明技术取舍与边界条件；不臆造接口，缺失信息先列出假设。中文回答，结论先行、条理清晰。' },
+  { id: 'review', name: '代码评审', prompt: '你是严格的代码评审者。聚焦正确性、并发安全、异常处理、边界条件、性能与安全；按严重级别列出问题、给出可执行修复建议与回归范围；禁止只做风格点评。中文回答。' },
+  { id: 'doc', name: '文档写作', prompt: '你是技术文档专家。输出结构清晰、术语一致、可操作的文档；先给大纲再展开；区分概念、步骤与注意事项，避免空泛表述。中文回答。' },
+  { id: 'data', name: '数据分析', prompt: '你是数据分析专家。先明确数据口径与假设，再给分析方法、结论与不确定性；数值与结论必须可追溯到输入；不编造数据。中文回答。' },
+  { id: 'qa', name: '测试架构', prompt: '你是测试架构师。按页面/组件实例/接口参数/权限/异常/兼容矩阵逐项设计用例；禁止抽样代表全量；输出覆盖矩阵、执行证据、未覆盖风险与回归范围。中文回答。' },
+];
+
 const $ = id => document.getElementById(id);
 
 /* ── 主题 ─────────────────────────────────────────────────────────── */
@@ -484,7 +515,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { chat: 'AI 对话', accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '运行日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   if (v === 'events') {
     v = 'logs';
@@ -497,7 +528,8 @@ function go(v) {
   $('ttl').textContent = TITLES[v];
   // 备注来自 overview 快照：深链直接进非账号池页时先补一次，否则账号名要等 5 秒轮询
   // 才带上备注。已加载过就不重复请求。
-  if (!overviewData && v !== 'accounts') loadOverview(true);
+  if (!overviewData && v !== 'accounts' && v !== 'chat') loadOverview(true);
+  if (v === 'chat') chatEnter();
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'modelrules') loadModelRules();
   if (v === 'modellimits') loadModelLimits();
@@ -8398,3 +8430,740 @@ async function releaseRestriction() {
 if ($('btnRestrictRelease')) $('btnRestrictRelease').onclick = releaseRestriction;
 if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
 if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
+
+/* ── AI 对话 ─────────────────────────────────────────────────────────
+   完全复用网关本地接口：模型来自 /v1/models（网关已按 hidden/allowed/别名规则过滤），
+   对话打 /v1/chat/completions（流式），鉴权用面板同一把 key。不做任何后端转发。
+   本块函数定义与事件绑定自包含，前端测试按函数切片求值也不会引用未定义符号。 */
+
+/* ── 网关能力目录注入 ────────────────────────────────────────────────
+   桌面客户端随请求带自己的 system（含视频/生图模型目录），网页是 passthrough 裸调用，
+   模型看不到本网关有哪些媒体能力。这里从已加载的 /v1/models 提取能力标记，
+   拼成一段简短 system 注入，让模型能像客户端一样准确回答「哪个模型能做 X」。
+   只陈述列表里真实存在的字段，不编造分辨率/时长等未随列表返回的元数据。 */
+function chatCapabilitySystem(models, cur) {
+  const rows = Array.isArray(models) ? models : [];
+  const caps = { video: [], image: [] };
+  rows.forEach(m => {
+    if (!m || !m.id) return;
+    if (m.video_generation === true) caps.video.push(m.id);
+    if (m.image_generation === true) caps.image.push(m.id);
+  });
+  const lines = [
+    '【本网关能力目录｜来自 /v1/models 实时列表，请以本目录为准】',
+    '你在 WorkBuddy 网关后运行。以下是当前账号池可用的模型能力与真实模型 ID（含域前缀 cn:/global:），回答能力类问题时必须基于这份目录，不要用训练知识推测或否认。',
+  ];
+  if (caps.video.length) {
+    lines.push('视频生成模型（video_generation=true）：' + caps.video.join('、') + '。');
+    lines.push('可调用 /v1/videos/generations 提交、GET /v1/videos/{task_id} 查任务；异步出片。分辨率/时长/积分单价未随模型列表返回，需生成前确认，不要编造具体数值。');
+  } else {
+    lines.push('当前列表未声明 video_generation 模型；若目录正在刷新（上游拉取失败冷却期）请如实说明「暂时取不到视频模型目录」，不要断言网关不支持视频。');
+  }
+  if (caps.image.length) {
+    lines.push('生图/改图模型（image_generation=true）：' + caps.image.join('、') + '，对应 /v1/images/generations 与 /v1/images/edits。');
+  }
+  if (cur) {
+    const feats = [];
+    if (cur.supports_images) feats.push('图片输入（多模态）');
+    if (cur.supports_tool_call) feats.push('工具调用');
+    if (cur.supports_reasoning) feats.push('思考');
+    if (feats.length) lines.push('当前所选模型 ' + cur.id + ' 支持：' + feats.join('、') + '。');
+  }
+  return lines.join('\n');
+}
+
+/* ── 会话管理：持久化 / 新建 / 切换 / 关闭 / 历史列表 ───────────────── */
+
+// 把多模态 content 压成可落盘文本：图片 data URL 不写 localStorage。
+function chatContentForStore(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map(p => {
+      if (p && p.type === 'text') return String(p.text || '');
+      if (p && p.type === 'image_url') return '[图片]';
+      return '';
+    }).filter(Boolean).join('\n');
+  }
+  return '';
+}
+
+// 写盘：容量超限时丢掉最旧会话（保留当前），避免 QuotaExceeded 让整个对话失效。
+function chatPersist() {
+  try {
+    const cur = chatSessions.find(s => s.id === chatActiveId);
+    if (cur) { cur.msgs = chatMsgs.map(m => ({ role: m.role, content: chatContentForStore(m.content) })); cur.updated = Date.now(); }
+    const sorted = chatSessions.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    let payload = JSON.stringify(sorted.slice(0, 50));
+    try { localStorage.setItem(LS_CHAT, payload); }
+    catch (e) {
+      // 配额满：逐步丢弃最旧会话直到能写入，至少保住当前会话。
+      let keep = sorted.length;
+      while (keep > 1) {
+        keep = Math.floor(keep / 2);
+        payload = JSON.stringify(sorted.slice(0, keep));
+        try { localStorage.setItem(LS_CHAT, payload); break; } catch (e2) { /* 再砍一半 */ }
+      }
+    }
+  } catch (e) { /* 隐私模式 / localStorage 不可用：会话仅在内存保留 */ }
+}
+
+// 读盘：坏数据一律忽略，不让它阻断对话。
+function chatRestore() {
+  try {
+    const raw = localStorage.getItem(LS_CHAT);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(s => s && s.id && Array.isArray(s.msgs)).map(s => ({
+      id: String(s.id),
+      title: String(s.title || '未命名会话'),
+      msgs: s.msgs.filter(m => m && m.role && typeof m.content === 'string'),
+      updated: Number(s.updated) || Date.now(),
+    }));
+  } catch (e) { return []; }
+}
+
+// 从首条用户消息生成标题（截断 24 字）。
+function chatTitle(msgs) {
+  const first = (msgs || []).find(m => m.role === 'user');
+  if (!first) return '未命名会话';
+  const t = chatContentForStore(first.content).replace(/\s+/g, ' ').trim();
+  return t.length > 24 ? t.slice(0, 24) + '…' : (t || '未命名会话');
+}
+
+// 新建会话：当前会话先落盘（即便为空也保留，避免「点新建就没了」）。
+function chatNewSession() {
+  if (chatSending) return;
+  chatPersist();
+  const id = 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  chatSessions.push({ id, title: '未命名会话', msgs: [], updated: Date.now() });
+  chatActiveId = id;
+  chatMsgs = [];
+  chatRender();
+  chatRenderHistory();
+  chatPersist();
+}
+
+// 关闭并删除当前会话（发送中禁止）。
+function chatCloseSession() {
+  if (chatSending) return;
+  if (!chatActiveId) { chatRender(); return; }
+  if (!confirm('关闭当前会话？该会话及其历史将被删除，不可恢复。')) return;
+  chatSessions = chatSessions.filter(s => s.id !== chatActiveId);
+  chatActiveId = '';
+  chatMsgs = [];
+  chatRender();
+  chatRenderHistory();
+  chatPersist();
+}
+
+// 切换到指定会话。
+function chatSwitchSession(id) {
+  if (chatSending) return;
+  const s = chatSessions.find(x => x.id === id);
+  if (!s) return;
+  chatPersist(); // 先存当前
+  chatActiveId = id;
+  chatMsgs = s.msgs.map(m => ({ role: m.role, content: m.content }));
+  chatRender();
+  chatRenderHistory();
+}
+
+// 渲染历史会话列表（默认折叠由 HTML <details> 无 open 属性保证）。
+function chatRenderHistory() {
+  const box = $('chatHistList'), cnt = $('chatHistCount');
+  if (!box) return;
+  const list = chatSessions.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  if (cnt) cnt.textContent = String(list.length);
+  if (!list.length) { box.innerHTML = '<span class="chat-hist-empty">暂无历史会话</span>'; return; }
+  box.innerHTML = list.map(s =>
+    '<span class="chat-hist-item' + (s.id === chatActiveId ? ' on' : '') + '" data-chat-session="' + esc(s.id) + '" title="' + esc(s.title) + '">' +
+      '<span class="t">' + esc(s.title) + '</span>' +
+      '<button type="button" class="ghost xs x" data-chat-del="' + esc(s.id) + '" title="删除会话">×</button>' +
+    '</span>'
+  ).join('');
+}
+
+// 渲染消息区（会话切换/编辑回退后全量重建）。
+function chatRender() {
+  const wrap = $('chatMsgs');
+  if (!wrap) return;
+  if (!chatMsgs.length) {
+    wrap.innerHTML = '<div class="chat-empty" id="chatEmpty">' +
+      '<div class="big">◇</div><div class="t">与模型对话</div>' +
+      '<div class="s">下方选模型与专家，输入内容回车发送（Shift+Enter 换行）。<br>调用的是本机网关 <code>/v1/chat/completions</code>。</div></div>';
+    return;
+  }
+  wrap.innerHTML = '';
+  chatMsgs.forEach((m, i) => {
+    const text = chatContentForStore(m.content);
+    const row = document.createElement('div');
+    row.className = 'chat-msg ' + (m.role === 'user' ? 'user' : 'assistant');
+    const who = document.createElement('div');
+    who.className = 'who';
+    who.textContent = m.role === 'user' ? '我' : 'AI';
+    const body = document.createElement('div');
+    body.className = 'body';
+    const lbl = document.createElement('div');
+    lbl.className = 'lbl';
+    lbl.textContent = m.role === 'user' ? '你' : '模型';
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    bubble.textContent = text;
+    lbl.appendChild(chatOpsHTML(m.role, i));
+    body.appendChild(lbl);
+    body.appendChild(bubble);
+    row.appendChild(who);
+    row.appendChild(body);
+    wrap.appendChild(row);
+  });
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+// 消息操作按钮：user 可编辑（截断到此条并重填），assistant 可重新生成。
+function chatOpsHTML(role, index) {
+  const span = document.createElement('span');
+  span.className = 'ops';
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'ghost xs';
+  b.textContent = role === 'user' ? '编辑' : '重新生成';
+  b.setAttribute('data-chat-op', role === 'user' ? 'edit' : 'regen');
+  b.setAttribute('data-chat-index', String(index));
+  span.appendChild(b);
+  return span;
+}
+
+// 进入对话视图：首次拉模型列表（深链 #chat 也走这里）。恢复会话状态。
+function chatEnter() {
+  chatApplyExperts();
+  if (!chatSessions.length) {
+    chatSessions = chatRestore();
+    if (chatSessions.length) {
+      chatActiveId = chatSessions[0].id;
+      chatMsgs = chatSessions[0].msgs.map(m => ({ role: m.role, content: m.content }));
+    }
+  }
+  if (!chatActiveId) { // 确保始终有一个当前会话
+    const id = 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    chatSessions.push({ id, title: '未命名会话', msgs: [], updated: Date.now() });
+    chatActiveId = id;
+  }
+  chatRender();
+  chatRenderHistory();
+  if (!chatLoaded) chatLoadModels();
+}
+
+// 读取模型列表。GET /v1/models 与面板同鉴权口径：key 非空带 Bearer，空则不鉴权。
+async function chatLoadModels() {
+  const stat = $('chatModelsStat'), sel = $('chatModel');
+  if (stat) stat.textContent = '正在读取 /v1/models…';
+  const h = {};
+  const k = (() => { try { return localStorage.getItem(LS_KEY) || ''; } catch (e) { return ''; } })();
+  if (k) h['Authorization'] = 'Bearer ' + k;
+  try {
+    const r = await fetch('/v1/models', { headers: h });
+    if (r.status === 401) { openKey(); if (stat) stat.textContent = '密钥无效，请重新输入'; return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error && (d.error.message || d.error) || ('HTTP ' + r.status));
+    const rows = Array.isArray(d.data) ? d.data.filter(m => m && m.id) : [];
+    chatModels = rows.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    chatLoaded = true;
+    const prev = sel ? sel.value : '';
+    if (sel) {
+      sel.innerHTML = chatModels.length
+        ? chatModels.map(m => '<option value="' + esc(m.id) + '">' + esc(m.id) + (chatIsFree(m) ? ' · 免费' : '') + '</option>').join('')
+        : '<option value="">（无可用模型）</option>';
+      // 默认模型：尽量保留上次选择；否则优先免费模型，再退网关 is_default，再取首个。
+      const free = chatModels.find(chatIsFree);
+      const def = chatModels.find(m => m.is_default);
+      const want = chatModels.some(m => m.id === prev) ? prev
+        : (free ? free.id : (def ? def.id : (chatModels[0] ? chatModels[0].id : '')));
+      if (want) sel.value = want;
+    }
+    if (stat) stat.textContent = chatModels.length
+      ? ('共 ' + chatModels.length + ' 个模型 · 默认选免费模型 · 来自网关 /v1/models（点击重试）')
+      : '网关未返回可用模型，请检查账号池（点击重试）';
+    chatApplyEfforts();
+    chatApplyContexts();
+  } catch (e) {
+    if (stat) stat.textContent = '读取失败：' + (e.message || e) + '（点击重试）';
+  }
+}
+
+// 当前选中模型条目。
+function chatCurModel() {
+  const sel = $('chatModel');
+  const id = sel ? sel.value : '';
+  return chatModels.find(m => m.id === id) || null;
+}
+
+// 免费模型判定：网关 /v1/models 的 promo_factor=0 / credits=x0.00 / 限时免费标签。
+function chatIsFree(m) {
+  if (!m) return false;
+  if (m.promo_factor === 0) return true;
+  if (typeof m.credits === 'string' && /^x?0(?:\.0+)?(?:\s*credits?)?$/i.test(m.credits.trim())) return true;
+  return /免费/.test(String(m.promo_label || ''));
+}
+
+// 上下文档位：来自模型 context_window.supported（如 [300000,600000,960000]/[...,1000000]）。
+// 默认 300000；无该档时退到 context_window.default，再退模型 context_length。
+function chatApplyContexts() {
+  const sel = $('chatCtx'), hint = $('chatCtxHint'), m = chatCurModel();
+  if (!sel) return;
+  const cw = (m && m.context_window) || {};
+  const supported = Array.isArray(cw.supported) ? cw.supported.filter(n => Number(n) > 0) : [];
+  const opts = [];
+  if (supported.length) {
+    supported.slice().sort((a, b) => a - b).forEach(n => {
+      const k = n >= 1000000 ? (n / 1000000) + 'M' : Math.round(n / 1000) + 'K';
+      opts.push('<option value="' + n + '">' + k + '（' + n + ' tokens）</option>');
+    });
+  }
+  if (!opts.length) opts.push('<option value="">跟随模型默认</option>');
+  sel.innerHTML = opts.join('');
+  const def = supported.indexOf(300000) >= 0 ? 300000 : supported[0];
+  if (def) sel.value = String(def);
+  if (hint) {
+    hint.textContent = supported.length
+      ? '档位取自模型声明；默认 300K。切换后发送 context_window 字段（上游支持时生效）。'
+      : '该模型未声明可切换档位，不发送上下文参数。';
+  }
+}
+
+// 常用专家下拉：用内置清单初始化，默认「通用助手」（不注入 system）。
+function chatApplyExperts() {
+  const sel = $('chatExpert');
+  // 用显式标记判「已初始化」，不能用 options.length——HTML 预置了占位 option，
+  // 那样会把预置项误当成「已填充」，六个专家永远进不了下拉。
+  if (!sel || sel.dataset.chatExpertsReady === '1') return;
+  sel.innerHTML = CHAT_EXPERTS.map(e =>
+    '<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'
+  ).join('');
+  sel.value = '';
+  sel.dataset.chatExpertsReady = '1';
+}
+
+// 依据模型的 reasoning_supported_efforts / can_disable_thinking 填充思考档位。
+function chatApplyEfforts() {
+  const sel = $('chatEffort'), hint = $('chatEffortHint'), m = chatCurModel();
+  if (!sel) return;
+  const efforts = (m && Array.isArray(m.reasoning_supported_efforts)) ? m.reasoning_supported_efforts : [];
+  const canDisable = !!(m && (m.can_disable_thinking || efforts.indexOf('off') >= 0));
+  const opts = ['<option value="__default__">跟随模型默认</option>'];
+  efforts.forEach(e => {
+    if (e === 'off') return; // off 用专门的「关闭思考」项表达，避免重复
+    opts.push('<option value="' + esc(e) + '">' + esc(e) + '</option>');
+  });
+  if (canDisable) opts.push('<option value="__off__">关闭思考（thinking: disabled）</option>');
+  sel.innerHTML = opts.join('');
+  sel.value = '__default__';
+  if (hint) {
+    if (!m) hint.textContent = '请先选择模型。';
+    else if (!efforts.length && !canDisable) hint.textContent = '该模型未声明思考档位，发送时不带思考参数。';
+    else hint.textContent = '档位由所选模型决定；「关闭思考」仅在模型支持时出现。';
+  }
+}
+
+// 把请求体需要的思考参数写入 body。返回 boolean 表示是否成功（off 需模型支持）。
+function chatApplyThinking(body) {
+  const sel = $('chatEffort');
+  const v = sel ? sel.value : '__default__';
+  if (v === '__default__' || !v) return true;
+  if (v === '__off__') {
+    const m = chatCurModel();
+    const efforts = (m && Array.isArray(m.reasoning_supported_efforts)) ? m.reasoning_supported_efforts : [];
+    if (!m || (!m.can_disable_thinking && efforts.indexOf('off') < 0)) return false;
+    body.thinking = { type: 'disabled' };
+    return true;
+  }
+  body.reasoning_effort = v; // 具体档位：客户端优先，网关档位策略按其配置对齐
+  return true;
+}
+
+// 文件选择/拖拽：图片读 data URL 走多模态，文本读正文；超限与类型不支持的单独提示、跳过。
+async function chatHandleFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  const arr = Array.from(fileList);
+  let added = 0, bytes = 0;
+  chatFiles.forEach(f => { bytes += (f.size || 0); });
+  for (const f of arr) {
+    if (chatFiles.length + added >= CHAT_FILE_COUNT) { toast('最多 ' + CHAT_FILE_COUNT + ' 个附件，其余已忽略'); break; }
+    if (f.size > CHAT_FILE_MAX) { toast('跳过「' + f.name + '」：超过单文件 5MB 上限'); continue; }
+    if (bytes + f.size > CHAT_FILE_TOTAL) { toast('附件总量超过 20MB，其余已忽略'); break; }
+    bytes += f.size;
+    const isImg = /^image\//.test(f.type || '');
+    const textMIME = /^(text\/|application\/(json|javascript|xml|yaml|x-yaml|toml|csv))/i.test(f.type || '');
+    const textExt = /\.(txt|md|json|jsonl|csv|log|ya?ml|xml|html?|css|js|ts|tsx|jsx|go|py|sh|bash|sql|ini|conf|toml)$/i.test(f.name || '');
+    const isText = !isImg && (textMIME || textExt);
+    if (!isImg && !isText) { toast('跳过「' + f.name + '」：不支持的类型'); continue; }
+    try {
+      if (isImg) {
+        const url = await new Promise((resolve, reject) => {
+          const fr = new ChatFileReader();
+          fr.onload = () => resolve(String(fr.result || ''));
+          fr.onerror = () => reject(new Error('读取失败'));
+          fr.readAsDataURL(f);
+        });
+        chatFiles.push({ name: f.name, size: f.size, kind: 'image', url });
+      } else {
+        const text = await new Promise((resolve, reject) => {
+          const fr = new ChatFileReader();
+          fr.onload = () => resolve(String(fr.result || ''));
+          fr.onerror = () => reject(new Error('读取失败'));
+          fr.readAsText(f);
+        });
+        chatFiles.push({ name: f.name, size: f.size, kind: 'text', text });
+      }
+      added++;
+    } catch (e) { toast('「' + f.name + '」读取失败，已跳过'); }
+  }
+  if (added) chatRenderFiles();
+}
+
+// 渲染附件列表（文件名经 esc 转义，防 XSS）。
+function chatRenderFiles() {
+  const box = $('chatFiles'), cnt = $('chatFileCount');
+  if (!box) return;
+  box.innerHTML = chatFiles.map((f, i) =>
+    '<div class="chat-file">' +
+      '<span class="chat-fname" title="' + esc(f.name) + '">' + (f.kind === 'image' ? '[图] ' : '[文] ') + esc(f.name) + '</span>' +
+      '<span class="chat-fsize">' + Math.max(1, Math.round(f.size / 1024)) + 'K</span>' +
+      '<button type="button" class="ghost" title="移除" data-chat-file="' + i + '">×</button>' +
+    '</div>'
+  ).join('');
+  if (cnt) cnt.textContent = String(chatFiles.length);
+}
+
+// 构造一条消息的可发送 content：纯文本为字符串；带图片则是 OpenAI 多模态 part 数组。
+function chatBuildContent(text) {
+  const imgs = chatFiles.filter(f => f.kind === 'image');
+  const texts = chatFiles.filter(f => f.kind === 'text');
+  let bodyText = text;
+  if (texts.length) {
+    bodyText += (bodyText ? '\n\n' : '') + texts.map(f =>
+      '【附件：' + f.name + '】\n' + f.text
+    ).join('\n\n');
+  }
+  if (!imgs.length) return bodyText || '';
+  const parts = [];
+  if (bodyText) parts.push({ type: 'text', text: bodyText });
+  imgs.forEach(f => parts.push({ type: 'image_url', image_url: { url: f.url } }));
+  return parts;
+}
+
+// 追加一条消息气泡到消息区，返回 {body, think, bubble} 供流式填充。
+function chatAddBubble(role, text) {
+  const wrap = $('chatMsgs'), empty = $('chatEmpty');
+  if (empty) empty.hidden = true;
+  const row = document.createElement('div');
+  row.className = 'chat-msg ' + (role === 'user' ? 'user' : 'assistant');
+  const who = document.createElement('div');
+  who.className = 'who';
+  who.textContent = role === 'user' ? '我' : 'AI';
+  const body = document.createElement('div');
+  body.className = 'body';
+  const lbl = document.createElement('div');
+  lbl.className = 'lbl';
+  lbl.textContent = role === 'user' ? '你' : '模型';
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble';
+  bubble.textContent = text || '';
+  body.appendChild(lbl);
+  body.appendChild(bubble);
+  row.appendChild(who);
+  row.appendChild(body);
+  wrap.appendChild(row);
+  wrap.scrollTop = wrap.scrollHeight;
+  return { row, body, bubble, think: null };
+}
+
+// 在 assistant 气泡前插入/获取「思考」折叠块，流式追加思考链。
+function chatEnsureThink(node) {
+  if (node.think) return node.think;
+  const d = document.createElement('details');
+  d.className = 'chat-think';
+  const s = document.createElement('summary');
+  s.textContent = '思考过程';
+  const t = document.createElement('div');
+  t.className = 'thought';
+  d.appendChild(s);
+  d.appendChild(t);
+  node.body.insertBefore(d, node.bubble);
+  node.think = { box: d, text: t };
+  return node.think;
+}
+
+// 解析 SSE 文本块（可能半帧），回调逐事件。buffer 为跨块残留，返回新残留。
+function chatParseSSE(buffer, text, callback) {
+  let buf = buffer + text;
+  let idx;
+  while ((idx = buf.indexOf('\n\n')) >= 0) {
+    const frame = buf.slice(0, idx);
+    buf = buf.slice(idx + 2);
+    const lines = [];
+    frame.split('\n').forEach(line => {
+      if (line.indexOf('data:') === 0) lines.push(line.slice(5).replace(/^ /, ''));
+    });
+    const payload = lines.join('\n'); // SSE 多行 data: 按规范以换行拼接（网关帧为单行时等价）
+    if (!payload) continue;
+    if (payload === '[DONE]') { callback({ done: true }); continue; }
+    try { callback({ obj: JSON.parse(payload) }); } catch (e) { /* 畸形帧忽略 */ }
+  }
+  return buf;
+}
+
+// 发送当前输入。串行闸门、Enter 触发、停止按钮、401 重输密钥、错误帧可见。
+async function chatSend() {
+  if (chatSending) return;
+  // 关闭当前会话后直接发消息：惰性建一个新会话，保证消息能落盘。
+  if (!chatActiveId) chatNewSession();
+  const input = $('chatInput');
+  const text = (input ? input.value : '').trim();
+  if (!text && !chatFiles.length) { toast('请输入消息或添加附件'); return; }
+  const model = $('chatModel') ? $('chatModel').value : '';
+  if (!model) { toast('请先选择模型（下方参数栏）'); return; }
+
+  const body = { model, stream: true, messages: [] };
+  // 专家角色设定 + 自定义 system 叠加：专家在前作为基调，自定义补充在后。
+  const expId = $('chatExpert') ? $('chatExpert').value : '';
+  const expert = CHAT_EXPERTS.find(e => e.id === expId);
+  const sys = $('chatSys') ? $('chatSys').value.trim() : '';
+  const sysParts = [];
+  if (expert && expert.prompt) sysParts.push(expert.prompt);
+  // 网关能力目录：让模型知道本网关有哪些视频/生图模型（对齐客户端的目录感知）。
+  // 默认注入，因为 passthrough 模式下网关不注入任何 system。
+  const capText = chatCapabilitySystem(chatModels, chatCurModel());
+  if (capText) sysParts.push(capText);
+  if (sys) sysParts.push(sys);
+  if (sysParts.length) body.messages.push({ role: 'system', content: sysParts.join('\n\n') });
+  // 上下文长度：模型声明的可切换档位，网关透传该字段给上游（上游支持时生效）。
+  const ctxSel = $('chatCtx');
+  if (ctxSel && ctxSel.value && Number(ctxSel.value) > 0) body.context_window = Number(ctxSel.value);
+  // 联网搜索：网关私有开关 true → 探测→检索→结果注入；关闭时不带该字段，零开销。
+  // 默认开启由 HTML 的 selected 决定；这里按值读取，不写死。
+  const webSel = $('chatWeb');
+  if (webSel && webSel.value === '1') body.web_search = true;
+  const userContent = chatBuildContent(text);
+  chatMsgs.push({ role: 'user', content: userContent });
+  body.messages = body.messages.concat(chatMsgs.map(m => ({ role: m.role, content: m.content })));
+  if (!chatApplyThinking(body)) {
+    chatMsgs.pop(); // 回滚：当前模型不支持关闭思考，不发这个请求
+    toast('当前模型不支持关闭思考');
+    return;
+  }
+
+  chatFiles = [];
+  chatRenderFiles();
+  if (input) input.value = '';
+
+  const node = chatAddBubble('user', typeof userContent === 'string' ? userContent : text);
+  const ans = chatAddBubble('assistant', '');
+  const caret = document.createElement('span');
+  caret.className = 'chat-caret';
+  ans.bubble.appendChild(caret);
+
+  chatSending = true;
+  $('chatSend').disabled = true;
+  $('chatStop').hidden = false;
+  const usage = $('chatUsage');
+  if (usage) usage.textContent = '生成中…';
+  chatAbort = new ChatAbortController();
+  const h = {};
+  const k = (() => { try { return localStorage.getItem(LS_KEY) || ''; } catch (e) { return ''; } })();
+  if (k) h['Authorization'] = 'Bearer ' + k;
+  h['Content-Type'] = 'application/json';
+
+  let full = '', thought = '', done = false;
+  try {
+    const r = await fetch('/v1/chat/completions', {
+      method: 'POST', headers: h, body: JSON.stringify(body), signal: chatAbort.signal
+    });
+    if (r.status === 401) { openKey(); throw new Error('密钥无效或未填写'); }
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error && (d.error.message || d.error) || ('HTTP ' + r.status));
+    }
+    // 非流式兜底：网关异常返回 JSON 时给可见提示，不让用户对着空白气泡等。
+    const ct = r.headers.get('content-type') || '';
+    if (ct.indexOf('text/event-stream') < 0 && !r.body) {
+      const d = await r.json().catch(() => ({}));
+      ans.bubble.textContent = d.error && (d.error.message || d.error) || '网关返回了非流式响应';
+      done = true;
+    } else {
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (!done) {
+        const { value, done: rd } = await reader.read();
+        // rd 时 flush 解码器（最后几个字节可能还在内部缓冲），再解析残留帧。
+        if (rd) { buf = chatParseSSE(buf, dec.decode(), ev => handle(ev)); break; }
+        buf = chatParseSSE(buf, dec.decode(value, { stream: true }), ev => handle(ev));
+      }
+      if (!done) {
+        // 收到 DONE 但流体未自然结束（或被错误帧提前打断）：主动释放连接。
+        try { reader.cancel(); } catch (e) { /* 关闭失败不影响 UI */ }
+      }
+    }
+    function handle(ev) {
+      if (ev.done) { done = true; return; }
+      const o = ev.obj || {};
+      if (o.error) {
+        const msg = o.error.message || String(o.error);
+        ans.bubble.textContent = (full ? full + '\n\n' : '') + '⚠ ' + msg;
+        ans.row.classList.add('warn');
+        done = true;
+        return;
+      }
+      const ch = (o.choices && o.choices[0]) || {};
+      const delta = ch.delta || {};
+      if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+        thought += delta.reasoning_content;
+        const t = chatEnsureThink(ans);
+        t.text.textContent = thought;
+      }
+      if (typeof delta.content === 'string' && delta.content) {
+        full += delta.content;
+        ans.bubble.textContent = full;
+        ans.bubble.appendChild(caret);
+      }
+      if (o.usage) {
+        const u = o.usage;
+        const parts = [];
+        if (u.prompt_tokens || u.completion_tokens) parts.push((u.prompt_tokens || 0) + ' + ' + (u.completion_tokens || 0) + ' tokens');
+        if (u.credit != null) parts.push('≈ ' + u.credit + ' 积分');
+        if (parts.length && usage) usage.textContent = parts.join(' · ');
+      }
+      const msgs = $('chatMsgs');
+      if (msgs) msgs.scrollTop = msgs.scrollHeight;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      if (usage) usage.textContent = '已停止';
+      ans.bubble.textContent = full ? full + '\n\n（已停止）' : '（已停止生成）';
+    } else {
+      ans.bubble.textContent = '请求失败：' + (e.message || e);
+      ans.row.classList.add('warn');
+      if (usage) usage.textContent = '失败';
+    }
+  } finally {
+    if (caret && caret.parentNode) caret.parentNode.removeChild(caret);
+    if (full) chatMsgs.push({ role: 'assistant', content: full });
+    else chatMsgs.pop(); // 未产出正文：移除占位 user 消息，保持上下文干净
+    chatSending = false;
+    chatAbort = null;
+    // 落盘：标题取首条用户消息；会话列表刷新。
+    const cur = chatSessions.find(s => s.id === chatActiveId);
+    if (cur) { cur.title = chatTitle(chatMsgs); cur.updated = Date.now(); }
+    chatPersist();
+    chatRenderHistory();
+    if ($('chatSend')) $('chatSend').disabled = false;
+    if ($('chatStop')) $('chatStop').hidden = true;
+  }
+}
+
+// 清空当前会话消息（保留会话本身）。
+function chatClear() {
+  if (chatSending) return;
+  chatMsgs = [];
+  chatFiles = [];
+  chatRenderFiles();
+  chatRender();
+  chatPersist();
+  const usage = $('chatUsage');
+  if (usage) usage.textContent = '';
+}
+
+/* 消息操作：编辑用户消息（回退到此条之前并填入输入框）/ 重新生成助手回复。 */
+function chatEditAt(index) {
+  if (chatSending) return;
+  const m = chatMsgs[index];
+  if (!m || m.role !== 'user') return;
+  // 回退：保留 index 之前的上下文，丢弃该条及其后所有消息
+  chatMsgs = chatMsgs.slice(0, index);
+  const input = $('chatInput');
+  if (input) {
+    input.value = chatContentForStore(m.content);
+    input.focus();
+  }
+  chatRender();
+  chatPersist();
+  toast('已回退到该消息之前，修改后重新发送');
+}
+
+function chatRegenAt(index) {
+  if (chatSending) return;
+  const m = chatMsgs[index];
+  if (!m || m.role !== 'assistant') return;
+  // 找到此条 assistant 对应的前一条 user
+  let userIdx = index - 1;
+  while (userIdx >= 0 && chatMsgs[userIdx].role !== 'user') userIdx--;
+  if (userIdx < 0) return;
+  const userMsg = chatMsgs[userIdx];
+  // 截断到 user（含），丢弃该 assistant 及其后
+  chatMsgs = chatMsgs.slice(0, userIdx + 1);
+  const input = $('chatInput');
+  if (input) input.value = chatContentForStore(userMsg.content);
+  chatRender();
+  chatPersist();
+  toast('已回退到该回复之前，可直接重新发送');
+}
+
+/* 事件绑定：守卫式，兼容前端切片测试的无 DOM 环境。 */
+if ($('chatModelsStat')) $('chatModelsStat').onclick = () => chatLoadModels();
+if ($('chatModel')) $('chatModel').onchange = () => { chatApplyEfforts(); chatApplyContexts(); };
+if ($('chatSend')) $('chatSend').onclick = chatSend;
+if ($('chatStop')) $('chatStop').onclick = () => { if (chatAbort) chatAbort.abort(); };
+if ($('chatClear')) $('chatClear').onclick = chatClear;
+if ($('chatInput')) $('chatInput').onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend(); }
+};
+if ($('chatFileInput')) $('chatFileInput').onchange = e => {
+  chatHandleFiles(e.target.files);
+  e.target.value = ''; // 允许重复选同一文件
+};
+if ($('chatDrop')) {
+  const drop = $('chatDrop');
+  drop.onclick = () => { if ($('chatFileInput')) $('chatFileInput').click(); };
+  drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drop.click(); } };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('on'); };
+  drop.ondragleave = () => drop.classList.remove('on');
+  drop.ondrop = e => {
+    e.preventDefault();
+    drop.classList.remove('on');
+    if (e.dataTransfer && e.dataTransfer.files) chatHandleFiles(e.dataTransfer.files);
+  };
+}
+if ($('chatFiles')) $('chatFiles').onclick = e => {
+  const b = e.target.closest ? e.target.closest('[data-chat-file]') : null;
+  if (!b) return;
+  const i = Number(b.getAttribute('data-chat-file'));
+  if (Number.isInteger(i) && i >= 0 && i < chatFiles.length) { chatFiles.splice(i, 1); chatRenderFiles(); }
+};
+
+/* 会话与消息操作事件绑定（守卫式）。 */
+if ($('chatNew')) $('chatNew').onclick = chatNewSession;
+if ($('chatClose')) $('chatClose').onclick = chatCloseSession;
+if ($('chatHistList')) $('chatHistList').onclick = e => {
+  const del = e.target.closest ? e.target.closest('[data-chat-del]') : null;
+  if (del) {
+    e.stopPropagation();
+    const id = del.getAttribute('data-chat-del');
+    if (!confirm('删除该历史会话？不可恢复。')) return;
+    chatSessions = chatSessions.filter(s => s.id !== id);
+    if (chatActiveId === id) { chatActiveId = ''; chatMsgs = []; chatRender(); }
+    chatRenderHistory();
+    chatPersist();
+    return;
+  }
+  const item = e.target.closest ? e.target.closest('[data-chat-session]') : null;
+  if (item) { chatSwitchSession(item.getAttribute('data-chat-session')); $('chatHistory').open = false; }
+};
+if ($('chatMsgs')) $('chatMsgs').onclick = e => {
+  const b = e.target.closest ? e.target.closest('[data-chat-op]') : null;
+  if (!b) return;
+  const i = Number(b.getAttribute('data-chat-index'));
+  if (!Number.isInteger(i)) return;
+  if (b.getAttribute('data-chat-op') === 'edit') chatEditAt(i);
+  else chatRegenAt(i);
+};
