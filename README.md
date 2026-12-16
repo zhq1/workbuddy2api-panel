@@ -142,12 +142,12 @@ deepseek-v4.1-flash=global:deepseek-v4.1-flash
 ### 生图 / 改图
 
 ```bash
-curl -s http://127.0.0.1:7863/v1/images/generations \
+curl -s http://127.0.0.1:8766/v1/images/generations \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"prompt":"一只戴礼帽的柴犬，像素风","size":"1024x1024"}'
 
 # 改图：image 支持公网 URL / data: URL / multipart 文件
-curl -s http://127.0.0.1:7863/v1/images/edits \
+curl -s http://127.0.0.1:8766/v1/images/edits \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"model":"cn:hunyuan-image-alpha-edit","prompt":"把背景换成星空","image":"https://…/in.png"}'
 ```
@@ -160,17 +160,17 @@ curl -s http://127.0.0.1:7863/v1/images/edits \
 
 ```bash
 # 提交（缺省就是异步：秒回 task_id，不占连接等出片）
-curl -s http://127.0.0.1:7863/v1/videos/generations \
+curl -s http://127.0.0.1:8766/v1/videos/generations \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"prompt":"一杯热咖啡，热气缓缓上升","seconds":4}'
 # → {"id":"1312831544-WandVideo-…","object":"video","task_id":"…","status":"queued", …}
 
 # 查（GET 不阻塞：立刻回当前状态；status=completed 时 data[].url 就是成品）
-curl -s http://127.0.0.1:7863/v1/videos/1312831544-WandVideo-… \
+curl -s http://127.0.0.1:8766/v1/videos/1312831544-WandVideo-… \
   -H "Authorization: Bearer $WB2API_KEY"
 
 # 非要同步也行（自己的请求预算够长再这么用：minimax 约 124s、kling 约 473s）
-curl -s http://127.0.0.1:7863/v1/videos/generations \
+curl -s http://127.0.0.1:8766/v1/videos/generations \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"prompt":"一杯热咖啡，热气缓缓上升","seconds":4,"wait":true,"timeout_seconds":900}'
 ```
@@ -238,12 +238,12 @@ curl -s http://127.0.0.1:7863/v1/videos/generations \
 不写日志、不回显到面板、不进错误信息；官方 TTL 未证实，过期后上游会拒绝，换一份即可。
 
 ```bash
-curl -s http://127.0.0.1:7863/v1/3d/generations \
+curl -s http://127.0.0.1:8766/v1/3d/generations \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"prompt":"Q版古代灯笼，PBR材质","model":"3.1","enable_pbr":true}'
 # → {"job_id":"…","status":"SUBMITTED"}
 
-curl -s http://127.0.0.1:7863/v1/3d/tasks \
+curl -s http://127.0.0.1:8766/v1/3d/tasks \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"job_id":"…"}'
 ```
@@ -264,7 +264,7 @@ MCP 对应 `generate_3d` / `get_3d_task`（开关关闭时这两个工具不出�
 MCP 端点走 **Streamable HTTP** 的纯 POST 形态（不提供 SSE 流、不维护 session）：客户端发一条 JSON-RPC 就回一条 JSON-RPC。鉴权与 REST 相同（`Authorization: Bearer <api_key>`）；`GET /mcp` 回 405 + `Allow: POST`（客户端据此退回纯 POST）。
 
 ```bash
-curl -s http://127.0.0.1:7863/mcp \
+curl -s http://127.0.0.1:8766/mcp \
   -H "Authorization: Bearer $WB2API_KEY" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}'
 ```
@@ -284,7 +284,7 @@ curl -s http://127.0.0.1:7863/mcp \
 客户端配置（Claude Code / DSH / 任何支持 HTTP MCP 的宿主）：
 
 ```json
-{"mcpServers":{"wb2api":{"type":"http","url":"http://127.0.0.1:7863/mcp",
+{"mcpServers":{"wb2api":{"type":"http","url":"http://127.0.0.1:8766/mcp",
   "headers":{"Authorization":"Bearer <api_key>"}}}}
 ```
 
@@ -303,14 +303,14 @@ curl -s http://127.0.0.1:7863/mcp \
 
 ```bash
 # 1) 生成时直接要留白（不给白边就补一刀）
-curl -s http://127.0.0.1:7863/v1/images/generations   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"   -d '{"model":"cn:hunyuan-image-alpha","size":"1024x1536",
+curl -s http://127.0.0.1:8766/v1/images/generations   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"   -d '{"model":"cn:hunyuan-image-alpha","size":"1024x1536",
        "prompt":"……；画面最下方三分之一是完全纯白留白，不要有任何物体、阴影、反光、文字"}'
 
 # 留白不够？用改图补一条白边（约 5.71 credit）
-curl -s http://127.0.0.1:7863/v1/images/edits   -H "Authorization: Bearer $KEY"   -F image=@photo.png   -F 'prompt=把图片最下方约三分之一区域涂成纯白色（#FFFFFF）空白留白，不要改变上方画面'
+curl -s http://127.0.0.1:8766/v1/images/edits   -H "Authorization: Bearer $KEY"   -F image=@photo.png   -F 'prompt=把图片最下方约三分之一区域涂成纯白色（#FFFFFF）空白留白，不要改变上方画面'
 
 # 2) 裁掉留白（本地解码裁剪，不扣积分）
-curl -s http://127.0.0.1:7863/v1/images/strip-watermark   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"   -d '{"image":"https://….myqcloud.com/….png","min_blank_px":90}'
+curl -s http://127.0.0.1:8766/v1/images/strip-watermark   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"   -d '{"image":"https://….myqcloud.com/….png","min_blank_px":90}'
 ```
 
 回执（`data_url` 是裁好的图，`return:"meta"` 时只回数字不返回图）：
@@ -537,8 +537,8 @@ Start-ScheduledTask -TaskName 'wb2api-panel'
 
 「一键更新」的设计是**先停旧进程 → 换二进制 → 起新进程**，中间有几秒端口空窗，这期间的请求会失败一次（客户端一般不重试）。两件事别忘：
 
-1. 常驻项若在旧进程退出后立刻拉起，可能抢在 updater 起新进程之前占住端口——更新完确认只有一个进程在跑：`Get-Process wb2api` 与 `netstat -ano | findstr :7863` 的 PID 要对得上；
-2. 更新前后各打一次 `curl http://127.0.0.1:7863/healthz`，确认新进程确实起来了（面板右下角也会显示版本号）。
+1. 常驻项若在旧进程退出后立刻拉起，可能抢在 updater 起新进程之前占住端口——更新完确认只有一个进程在跑：`Get-Process wb2api` 与 `netstat -ano | findstr :8766` 的 PID 要对得上；
+2. 更新前后各打一次 `curl http://127.0.0.1:8766/healthz`，确认新进程确实起来了（面板右下角也会显示版本号）。
 
 > 内置服务模式（`wb2api.exe install-service` 走 SCM）没有做：更新重启要连带重写服务控制逻辑，且 CI 只有 Linux 构建机，Windows 服务生命周期没法做回归。用上面两种效果等价。
 
