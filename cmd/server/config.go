@@ -25,7 +25,7 @@ import (
 
 // Config 顶层配置。
 type Config struct {
-	Listen    string `json:"listen"`     // "127.0.0.1:7863"（缺省只绑回环）
+	Listen    string `json:"listen"`     // "127.0.0.1:8766"（缺省只绑回环）
 	APIKey    string `json:"api_key"`    // 空 = 不鉴权
 	AuthDir   string `json:"auth_dir"`   // %APPDATA%\workbuddy2api（旧目录自动迁移）
 	StateFile string `json:"state_file"` // ./data/state.json
@@ -902,8 +902,8 @@ func applyAuthDirDefault(c *Config) {
 func Default() *Config {
 	c := &Config{
 		// 默认只绑回环：网关 + 面板 + 空/弱 api_key 同时暴露在公网是这份配置最危险的
-		// 组合。要对外先过反代（nginx/caddy），确需直连再显式改 0.0.0.0:7863。
-		Listen:    "127.0.0.1:7863",
+		// 组合。要对外先过反代（nginx/caddy），确需直连再显式改 0.0.0.0:8766。
+		Listen:    "127.0.0.1:8766",
 		APIKey:    "",
 		AuthDir:   defaultAuthDir(),
 		StateFile: "./data/state.json",
