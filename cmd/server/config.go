@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/livecfg"
 	"github.com/misakano7545/workbuddy2api-panel/internal/prompt"
 	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
@@ -127,6 +128,11 @@ type Config struct {
 		// 缺省 "1500ms"；"0" = 关闭（回到首帧否决窗口内零字节的旧行为）。
 		// 改动需重启进程。
 		HeadKeepalive string `json:"head_keepalive"`
+		// PseudoStream 伪流式：流式请求先把上游完整聚合，成功后再合成 SSE 下发。
+		// 流内断流/空完成时客户端还只收到注释帧，可以无损换号；代价是首个内容帧
+		// 等到整段生成完成（配合 server.head_keepalive 喂活连接）。缺省 false。
+		// 改动需重启进程。
+		PseudoStream bool `json:"pseudo_stream"`
 		// MaxPayloadBytes 入站请求体安全上限（字节），缺省 67108864（64 MiB）。
 		// 这不是「大请求预拦截」：旧的 8 MB 紧上限因为多图/长会话被移除过（大请求
 		// 交上游自然响应）。这里只挡「大到能把进程读死」的上传——读体是 io.ReadAll
@@ -279,6 +285,13 @@ type Config struct {
 		// 旧口径是 www.codebuddy.cn（CodeBuddy CLI 时代，按 CLI 指纹点亮任务用），
 		// 需要退回时填 "https://www.codebuddy.cn"。
 		BillingBase string `json:"billing_base"`
+		// BillingFallback 主域 401 时的备用 billing 主机序列，顺序即重试顺序。
+		//
+		// 默认空 = 不换域。这是把用户 token 发到另一台官方主机，属于凭证外发，
+		// 不该由程序替运维决定；需要时显式填，例如
+		// ["https://www.codebuddy.cn", "https://copilot.tencent.com"]。
+		// 只在 realm=cn、且主域返回「401 + session 失效」时才会走到。
+		BillingFallback []string `json:"billing_fallback"`
 	} `json:"cn"`
 
 	Upstream struct {
@@ -298,6 +311,10 @@ type Config struct {
 		ModelHeaderTimeoutSeconds map[string]int `json:"model_header_timeout_seconds"`
 		// IdleTimeoutSeconds 聊天 SSE 流中空闲上限（活跃吐数据续命不掐）；<=0 回落默认 300。
 		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
+		// ModelIdleTimeoutSeconds 按模型/档位覆盖流中空闲上限（秒，1..3600）。键写
+		// "模型" 或 "模型|档位"（如 "deepseek-v4.1-flash|high"），可带 realm: 前缀；
+		// 命中优先于 idle_timeout_seconds。用途：慢思考模型给 600s，快思考压到 120s。
+		ModelIdleTimeoutSeconds map[string]int `json:"model_idle_timeout_seconds"`
 		// ConnPoolPerCredential 按账号凭据隔离出站连接池（默认 true）。
 		// 上游在一条 TCP/TLS 连接上先后看到两个 Authorization 就是跨账号关联线索，
 		// 与「每账号一台设备」的指纹口径冲突。关掉即回落单池（改动前行为）。
@@ -311,9 +328,9 @@ type Config struct {
 		// 默认值已对齐官方 WorkBuddy 桌面形态（三段式），用户仍可配完全自定义值改写。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` 与归属头
-		// X-IDE-Version）。空 = 内置默认（对齐官方 CN 5.11.3 / GL 5.11.7 分发包）。
+		// X-IDE-Version）。空 = 内置默认（对齐官方 CN 5.13.1 / GL 5.12.5 分发包）。
 		ClientVersion string `json:"client_version"`
-		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（CN / GL 分发包当前都内置 CLI 2.176.0）。
+		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（CN 分发包内置 CLI 2.185.0，GL 为 2.181.0）。
 		CliVersion string `json:"cli_version"`
 		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
@@ -363,6 +380,15 @@ type Config struct {
 		// 默认取 identity：这条规则是为 system 里的身份句设计的，把它套到用户数据上会让
 		// 「原样复述」「文件里的标识符」被静默改写（issue #318）。
 		SanitizeBrandScope string `json:"sanitize_brand_scope"`
+		// RedactEnabled 出站 prompt 双向脱敏（issue #378）：messages 里的 API key / 私钥 /
+		// JWT / Bearer / 口令赋值与自定义词换成 {{KIND_xxxxxxxx}} 发给上游，回复（流式与
+		// 非流式）里的占位符再换回原值；原值只在进程内存里，不落盘不进日志。缺省 false，
+		// 面板保存即热生效。
+		RedactEnabled bool `json:"redact_enabled"`
+		// RedactWords 自定义脱敏词（字面量、区分大小写；少于 2 字符的不生效）。
+		RedactWords []string `json:"redact_words"`
+		// RedactAllow 从不脱敏值（整值精确匹配，命中则原样发给上游）。
+		RedactAllow []string `json:"redact_allow"`
 		// EmbeddingsEnabled 实验特性：OpenAI 兼容嵌入端点 /v1/embeddings 的总开关。
 		// 默认关闭——上游嵌入只注册了 bge-m3 一个模型（1024 维），实际可用性随账号/租户
 		// 而异，且与对话模型是两套注册表，不适合默认敞开。面板保存后经 livecfg 热生效。
@@ -389,6 +415,15 @@ type Config struct {
 		// issue #245 的长会话断写确实靠它；不需要的部署关掉即可，关后行为回到「模型说停
 		// 就停」，同一请求不再多付一次整段 prompt。热生效（livecfg 快照）。
 		NarrationEnabled bool `json:"narration_enabled"`
+
+		// HostedWebSearchEnabled 托管 web_search 的总开关（/v1/responses 的
+		// {"type":"web_search"} 与 /v1/messages 的 web_search_20250305），缺省 true。
+		//
+		// 开着时网关替客户端执行（探测→检索→结果注入），代价是每轮多一次非流式上游
+		// 调用——Codex 默认每轮都声明 web_search，不需要搜索的轮次等于双跑一遍、积分
+		// 翻倍、客户端首字被探测轮整段拖住（issue #396）。关掉后不探测不检索不注入，
+		// 直接按普通对话跑，模型靠自身知识回答。热生效（livecfg 快照，取反成 WebSearchOff）。
+		HostedWebSearchEnabled bool `json:"hosted_web_search_enabled"`
 
 		// BusyRetry 6020/6021 渠道排队时，先在网关内按上游 retry_after 等一轮再试一次，
 		// 避免把「等 40 秒就好」的排队当成不可重试错误甩给客户端（默认 true）。
@@ -461,6 +496,15 @@ type Config struct {
 		// /v1/responses 三协议共用同一入口）；显式 cn: / global: 前缀与别名目标
 		// 永远不被改写。面板保存后经 livecfg 热生效，无需重启。
 		BareRealm string `json:"bare_realm"`
+		// Routes 模型路由表（对齐上游 #20）：数组顺序即优先级，首条命中生效。
+		// match 对客户端原发裸名做 * / ? 通配（大小写不敏感），不能带域前缀；
+		// target 可带 cn: / global: 锁定域（不带 = 只换名、域按现状）；target 不允许
+		// 通配。override_catalog=true 时目录已有同名裸模型也强制改写（把裸名钉到
+		// 指定渠道），缺省只在目录里没有该名字时生效。只作用于裸名请求：客户端写
+		// 了 cn: / global: 前缀就是点名，路由不介入；空 model 回落出的 "auto" 也
+		// 不接管。命中后 models.aliases 不再参与。面板保存后经 livecfg 热生效。
+		// 缺省为空（不路由，行为零变化）。
+		Routes []livecfg.ModelRoute `json:"routes"`
 		// MergeAliasesInUsage 统计层模型别名归并（默认 false）：开启后用量报表
 		// （按模型聚合 / 模型窗口额度）把 aliases 里的客户端名并到它指向的真实模型，
 		// 同一个上游模型不再因为调用名不同分裂成多行。只改报表口径——路由、出站
@@ -531,8 +575,17 @@ type Config struct {
 	} `json:"upstash"`
 
 	Pool struct {
-		MaxInFlight        int    `json:"max_in_flight"`        // 单账号最大在途请求数，0 = 不限
-		MaxInFlightGlobal  int    `json:"max_in_flight_global"` // global 域单账号在途上限（WAF 风控紧域压低并发），0 = 回落默认 2
+		MaxInFlight       int `json:"max_in_flight"`        // 单账号最大在途请求数，0 = 不限
+		MaxInFlightGlobal int `json:"max_in_flight_global"` // global 域单账号在途上限（WAF 风控紧域压低并发），0 = 回落默认 2
+		// MinDispatchInterval 同一账号两次出站的最小间隔（Go 时长，如 "300ms"）；
+		// 空 / "0" = 关闭（默认）。只约束出站起点，不约束流式响应时长。
+		MinDispatchInterval string `json:"min_dispatch_interval"`
+		// MinDispatchJitter 在上面的间隔上叠加的随机抖动上限（Go 时长，"0" = 无抖动）。
+		// 每次出站重新抽 [0, jitter]，避免固定节拍被上游风控识别。
+		MinDispatchJitter string `json:"min_dispatch_jitter"`
+		// DispatchMaxWait 单次出站最多排队多久（Go 时长）；超过即放弃节拍直接出站。
+		// 空 = 默认 "2s"；"0" = 不限（不建议：高并发下会排成长队）。
+		DispatchMaxWait    string `json:"dispatch_max_wait"`
 		BreakerThreshold   int    `json:"breaker_threshold"`    // 连续失败次数触发熔断，默认 3
 		BreakerCooldown    string `json:"breaker_cooldown"`     // 基础熔断时长，默认 "30m"
 		BreakerCooldownMax string `json:"breaker_cooldown_max"` // 指数退避封顶，默认 "6h"
@@ -573,15 +626,32 @@ type Config struct {
 		// 避免一个号烧到 6004 限额而同期其他号闲置。与快过期加权/闲置补偿叠加。
 		// 软降权：积分保底、账号优先级、账号占比这些硬语义不受影响。
 		BalanceWindow string `json:"balance_window"`
+		// DailyCreditLimit 每账号每日积分预算：单账号当日累计实扣 usage.credit（跨模型
+		// 求和）达到该值后不再被选号，粘性路径同样拒绝（handler 解绑后走普通轮换），
+		// 次日 0 点（CST，见 internal/cst）自动恢复。0 = 关闭（默认，行为与引入前一致）。
+		// 与 budget.daily_credit_limit 的分工：那是整池闸，这是单账号闸；两者都开时
+		// 谁先到顶谁生效。float64：上游 credit 是小数，10 次 0.1 级扣费要能累加。
+		DailyCreditLimit float64 `json:"daily_credit_limit"`
 		// ReserveCredits 保留积分阈值：余额已知且 <= 该值的账号停止接单（仍在池中、
 		// 照常跑定时任务，充值后自动恢复）。上游余额耗尽会发提醒短信，设阈值即避免
 		// 被用到 0。未配置（键缺席）→ 默认 10；显式写 0 = 关闭；从未查到余额的账号不受影响。
 		// 指针类型用于区分「未配置」（nil → 默认 10）与「显式 0」（关闭）。
 		ReserveCredits *int64 `json:"reserve_credits"`
+		// ReserveCreditsSoft 保留积分软线：余额 <= 该值只停「新会话」，已绑定在这个号上的
+		// 会话继续烧到 reserve_credits（硬线）才换号。默认 0 = 关闭（行为与旧版一致）。
+		// 为什么要这条线：上游前缀缓存是账号级的，一个几十万 token 的会话在临界点被换号
+		// 就要整段重算，代价远高于让它把余额烧到硬线（上游 #102）。
+		ReserveCreditsSoft int64 `json:"reserve_credits_soft"`
 		// ReserveCreditsByRealm 按域覆盖上面的阈值（issue #147）：键 "cn"/"global"，
 		// 值为该域阈值（0 = 该域关闭）。场景是国内版留 1000 分养号、国际版只留 350
 		// 分接低流量模型——两域共用一个数值时只能取更严的那个。未写的域用全局值。
 		ReserveCreditsByRealm map[string]int64 `json:"reserve_credits_by_realm"`
+		// ReserveCreditsByUID 账号级覆盖上面的阈值（对应上游 #68）：键 = uid（面板账号
+		// 行的短 uid，悬停可看完整值），值 = 该号阈值；0 = 该号允许用到 0
+		// （「指定号清仓，其他号留底」）。优先级 uid > reserve_credits_by_realm >
+		// reserve_credits；未写的号照旧回落。负值/空键视为非法直接剔除（等价未配置），
+		// 不钳 0——钳 0 会悄悄变成「允许烧穿」。
+		ReserveCreditsByUID map[string]int64 `json:"reserve_credits_by_uid"`
 		// AccountPriority / AccountShare 账号级路由偏好（issue #62）。键 = uid（面板账号
 		// 行的短 uid，悬停看完整值）。缺省/空表 = 全部未配置，选号行为与旧版完全一致。
 		//   account_priority: {"<uid>": 1} 小 = 先消耗。配了的号构成「先烧层」，层内号
@@ -669,6 +739,11 @@ type Config struct {
 		ForTicks            int    `json:"for_ticks"`
 		ClearTicks          int    `json:"clear_ticks"`
 		SendResolve         bool   `json:"send_resolve"`
+		// PoolPctThreshold 额度池使用率告警阈值（issue #400，model_limits 的
+		// pool.pct）；<= 0 = 关闭（默认关：pct 是推算额度，可能长时间 > 1）。
+		PoolPctThreshold float64 `json:"pool_pct_threshold"`
+		// PoolPctModels 逗号分隔模型全名（如 cn:deepseek-v4.1-flash）；空 = 全部行。
+		PoolPctModels string `json:"pool_pct_models"`
 	} `json:"alerting"`
 
 	// Watchdog 上游目录改版监控：定期对 /v1/models 结果取指纹，变了经告警 webhook 通知。
@@ -704,6 +779,11 @@ type Config struct {
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// BalanceWindowDur 解析后的窗口用量调度窗口（issue #112）；0 = 关停。
 	BalanceWindowDur time.Duration `json:"-"`
+	// MinDispatchIntervalDur / MinDispatchJitterDur / DispatchMaxWaitDur 解析后的
+	// 账号级出站节拍（gap / 抖动上限 / 单次排队上限）。
+	MinDispatchIntervalDur time.Duration `json:"-"`
+	MinDispatchJitterDur   time.Duration `json:"-"`
+	DispatchMaxWaitDur     time.Duration `json:"-"`
 	// ServerReadTimeoutDur 解析后的入站请求读取上限（issue #100）；0 = 不限制。
 	ServerReadTimeoutDur time.Duration `json:"-"`
 	// HeadKeepaliveDur 解析后的首帧心跳间隔（缺省 1.5s，0 = 关闭）。
@@ -962,6 +1042,8 @@ func Default() *Config {
 	c.Features.BusyWaitSeconds = 60
 	// 预告式收尾救援缺省开启（issue #245 的长会话断写靠它）；agent 客户端可关（#273）。
 	c.Features.NarrationEnabled = true
+	// 托管 web_search 缺省开启（Claude Code / Codex 的联网能力靠它）；嫌探测轮太贵的可关（#396）。
+	c.Features.HostedWebSearchEnabled = true
 	// 加号绑定号池出口缺省开启：登录也走代理，落盘后钉成该号的固定绑定。
 	// 显式 false 回到「登录直连」，供出口不支持登录域名的部署（如只放行 workbuddy.cn
 	// 的线路登录 codebuddy.ai 站点会 503）按需关掉。
@@ -981,6 +1063,11 @@ func Default() *Config {
 	// P1-1）；0/负数 normalize 回落默认（与 max_in_flight 的 0=不限语义不同，分档键
 	// 的 0 没有合理语义，回退分档默认最稳）。
 	c.Pool.MaxInFlightGlobal = 2
+	// 出站节拍缺省关闭：不配就与改动前完全一致。
+	c.Pool.MinDispatchInterval = "0"
+	c.Pool.MinDispatchJitter = "0"
+	// 排队上限缺省 2s：开了节拍也不会把请求排成黑洞。
+	c.Pool.DispatchMaxWait = "2s"
 	c.Pool.BreakerThreshold = 3
 	c.Pool.BreakerCooldown = "30m"
 	c.Pool.BreakerCooldownMax = "6h"
@@ -1348,6 +1435,14 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_ALERTING_WEBHOOK_URL"); v != "" {
 		c.Alerting.WebhookURL = v
 	}
+	if v := os.Getenv("WB2A_ALERTING_POOL_PCT_THRESHOLD"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			c.Alerting.PoolPctThreshold = f
+		}
+	}
+	if v := os.Getenv("WB2A_ALERTING_POOL_PCT_MODELS"); v != "" {
+		c.Alerting.PoolPctModels = v
+	}
 	if v := os.Getenv("WB2A_PREFER_EXPIRING"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Pool.PreferExpiring = b
@@ -1388,6 +1483,8 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_METRICS_ENABLED", "metrics.enabled", "bool"},
 		{"WB2A_BUDGET_DAILY_CREDIT_LIMIT", "budget.daily_credit_limit", "float"},
 		{"WB2A_ALERTING_ENABLED", "alerting.enabled", "bool"}, {"WB2A_ALERTING_WEBHOOK_URL", "alerting.webhook_url", ""},
+		{"WB2A_ALERTING_POOL_PCT_THRESHOLD", "alerting.pool_pct_threshold", "float"},
+		{"WB2A_ALERTING_POOL_PCT_MODELS", "alerting.pool_pct_models", ""},
 	}
 	var out []string
 	for _, field := range fields {
@@ -1426,6 +1523,52 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// normalizeModelRoutes 去掉两端空白并校验 models.routes。写错的值静默跳过等于
+// 「配了不生效」，所以保存时就点名第几项：
+//   - match / target 不能为空；
+//   - target 不能带通配（通配目标等于把请求发到不存在的名字上，上游只会回 4xx）；
+//   - match 不能带 cn:/global: 前缀（match 永远对裸名匹配，带前缀永远命中不了；
+//     要锁渠道请写在 target 上）；
+//   - target 一旦带前缀，只认 cn:/global:，且前缀后必须有模型名（写错前缀会被
+//     当成裸名 `globall:x` 原样发给上游，错误现场离配置太远）。
+func (c *Config) normalizeModelRoutes() error {
+	for i := range c.Models.Routes {
+		rt := &c.Models.Routes[i]
+		rt.Match, rt.Target = strings.TrimSpace(rt.Match), strings.TrimSpace(rt.Target)
+		if rt.Match == "" || rt.Target == "" {
+			return fmt.Errorf("models.routes[%d]: match 和 target 都不能为空", i)
+		}
+		if strings.ContainsAny(rt.Target, "*?") {
+			return fmt.Errorf("models.routes[%d]: target %q 不能带通配", i, rt.Target)
+		}
+		if prefix, _, cut := strings.Cut(rt.Match, ":"); cut && (prefix == "cn" || prefix == "global") {
+			return fmt.Errorf("models.routes[%d]: match %q 不能带域前缀，锁渠道请写在 target 上", i, rt.Match)
+		}
+		if prefix, bare, cut := strings.Cut(rt.Target, ":"); cut {
+			if prefix != "cn" && prefix != "global" {
+				return fmt.Errorf("models.routes[%d]: target %q 的前缀只能是 cn: 或 global:", i, rt.Target)
+			}
+			if strings.TrimSpace(bare) == "" {
+				return fmt.Errorf("models.routes[%d]: target %q 缺少模型名", i, rt.Target)
+			}
+		}
+	}
+	return nil
+}
+
+func trimRedactList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (c *Config) normalize() error {
 	var err error
 	if strings.TrimSpace(c.AuthDir) == "" {
@@ -1437,6 +1580,9 @@ func (c *Config) normalize() error {
 		c.Models.BareRealm = v
 	default:
 		return fmt.Errorf("models.bare_realm: %q 不是合法档位（留空 / cn / global / auto）", c.Models.BareRealm)
+	}
+	if err = c.normalizeModelRoutes(); err != nil {
+		return err
 	}
 	if err = c.normalizeThinking(); err != nil {
 		return err
@@ -1557,6 +1703,47 @@ func (c *Config) normalize() error {
 	if c.DegradeCooldownMaxD, err = time.ParseDuration(c.Pool.DegradeCooldownMax); err != nil {
 		return fmt.Errorf("pool.degrade_cooldown_max: %w", err)
 	}
+	// 账号级出站节拍：空值回默认，负值钳 0（0 = 关闭/不限），上限 60s 报错——
+	// 节拍是整形不是停摆，配成分钟级只会让池子看起来挂了。
+	if c.Pool.MinDispatchInterval == "" {
+		c.Pool.MinDispatchInterval = "0"
+	}
+	if c.MinDispatchIntervalDur, err = time.ParseDuration(c.Pool.MinDispatchInterval); err != nil {
+		return fmt.Errorf("pool.min_dispatch_interval: %w", err)
+	}
+	if c.MinDispatchIntervalDur < 0 {
+		c.MinDispatchIntervalDur = 0
+		c.Pool.MinDispatchInterval = "0"
+	}
+	if c.MinDispatchIntervalDur > 60*time.Second {
+		return fmt.Errorf("pool.min_dispatch_interval: %q 超过 60s（节拍不是停摆）", c.Pool.MinDispatchInterval)
+	}
+	if c.Pool.MinDispatchJitter == "" {
+		c.Pool.MinDispatchJitter = "0"
+	}
+	if c.MinDispatchJitterDur, err = time.ParseDuration(c.Pool.MinDispatchJitter); err != nil {
+		return fmt.Errorf("pool.min_dispatch_jitter: %w", err)
+	}
+	if c.MinDispatchJitterDur < 0 {
+		c.MinDispatchJitterDur = 0
+		c.Pool.MinDispatchJitter = "0"
+	}
+	if c.MinDispatchJitterDur > 60*time.Second {
+		return fmt.Errorf("pool.min_dispatch_jitter: %q 超过 60s", c.Pool.MinDispatchJitter)
+	}
+	if c.Pool.DispatchMaxWait == "" {
+		c.Pool.DispatchMaxWait = "2s"
+	}
+	if c.DispatchMaxWaitDur, err = time.ParseDuration(c.Pool.DispatchMaxWait); err != nil {
+		return fmt.Errorf("pool.dispatch_max_wait: %w", err)
+	}
+	if c.DispatchMaxWaitDur < 0 {
+		c.DispatchMaxWaitDur = 0
+		c.Pool.DispatchMaxWait = "0"
+	}
+	if c.DispatchMaxWaitDur > 60*time.Second {
+		return fmt.Errorf("pool.dispatch_max_wait: %q 超过 60s", c.Pool.DispatchMaxWait)
+	}
 	if c.SessionTTL, err = time.ParseDuration(c.SessionSticky.TTL); err != nil {
 		return fmt.Errorf("session_sticky.ttl: %w", err)
 	}
@@ -1625,6 +1812,11 @@ func (c *Config) normalize() error {
 	if c.Pool.CreditFloorMaxRate < 0 {
 		c.Pool.CreditFloorMaxRate = 0
 	}
+	// 每账号每日积分预算：0 = 关闭（默认），负值钳 0（老配置误写不炸启动）。
+	// 不设非零默认是有意的——钱相关开关，升级不该静默开始拒流。
+	if c.Pool.DailyCreditLimit < 0 {
+		c.Pool.DailyCreditLimit = 0
+	}
 	// 主动配额扫描参数（面板配置页可改）。周期按 quotascan 的合法区间钳制：
 	// 太密会把上游打穿、太疏等于没开；0/负数一律回落默认 360，不表示「关闭」——
 	// 关闭只由 quota_scan_enabled 决定，两个语义分开。
@@ -1674,6 +1866,10 @@ func (c *Config) normalize() error {
 	case *c.Pool.ReserveCredits < 0:
 		*c.Pool.ReserveCredits = 0
 	}
+	// 软线同样负值归零：0 = 关闭 = 新老会话都按硬线判（旧行为）。
+	if c.Pool.ReserveCreditsSoft < 0 {
+		c.Pool.ReserveCreditsSoft = 0
+	}
 	// 保留积分按域覆盖（issue #147）：非法键剔除，负值归零（0 = 该域关闭）。
 	// 未写的域回落 reserve_credits。删除时不能边遍历边 delete 之外还改值——先收集再改。
 	for k, v := range c.Pool.ReserveCreditsByRealm {
@@ -1683,6 +1879,12 @@ func (c *Config) normalize() error {
 		}
 		if v < 0 {
 			c.Pool.ReserveCreditsByRealm[k] = 0
+		}
+	}
+	// 账号级保留积分覆盖：空键与负值剔除（0 是合法值：该号允许用到 0）。
+	for uid, v := range c.Pool.ReserveCreditsByUID {
+		if strings.TrimSpace(uid) == "" || v < 0 {
+			delete(c.Pool.ReserveCreditsByUID, uid)
 		}
 	}
 	// 账号优先级/占比（issue #62）：非正值视为「未配置」直接剔除——0 在这里不是有意义的
@@ -1719,6 +1921,17 @@ func (c *Config) normalize() error {
 	}
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
+	}
+	if len(c.Upstream.ModelIdleTimeoutSeconds) > 0 {
+		clean := make(map[string]int, len(c.Upstream.ModelIdleTimeoutSeconds))
+		for k, v := range c.Upstream.ModelIdleTimeoutSeconds {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if key == "" || v <= 0 || v > 3600 {
+				return fmt.Errorf("upstream.model_idle_timeout_seconds[%q]: 须为 1..3600 秒", k)
+			}
+			clean[key] = v
+		}
+		c.Upstream.ModelIdleTimeoutSeconds = clean
 	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen
@@ -1788,6 +2001,8 @@ func (c *Config) normalize() error {
 			c.Admin.AuditFile = "./data/admin_audit.log"
 		}
 	}
+	c.Features.RedactWords = trimRedactList(c.Features.RedactWords)
+	c.Features.RedactAllow = trimRedactList(c.Features.RedactAllow)
 	switch strings.ToLower(strings.TrimSpace(c.Features.SanitizeBrandScope)) {
 	case "", "all":
 		c.Features.SanitizeBrandScope = "all"
@@ -1849,6 +2064,20 @@ func (c *Config) ModelHeaderTimeoutDurations() map[string]time.Duration {
 	}
 	out := make(map[string]time.Duration, len(c.Upstream.ModelHeaderTimeoutSeconds))
 	for k, v := range c.Upstream.ModelHeaderTimeoutSeconds {
+		if v > 0 {
+			out[k] = time.Duration(v) * time.Second
+		}
+	}
+	return out
+}
+
+// ModelIdleTimeoutDurations 把按模型/档位的空闲秒表转成 duration 表。
+func (c *Config) ModelIdleTimeoutDurations() map[string]time.Duration {
+	if len(c.Upstream.ModelIdleTimeoutSeconds) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Duration, len(c.Upstream.ModelIdleTimeoutSeconds))
+	for k, v := range c.Upstream.ModelIdleTimeoutSeconds {
 		if v > 0 {
 			out[k] = time.Duration(v) * time.Second
 		}
@@ -1960,7 +2189,7 @@ func (c *Config) normalizeAlerting() error {
 	a := &c.Alerting
 	if a.IntervalSeconds < 0 || a.TimeoutSeconds < 0 || a.StartupGraceSeconds < 0 ||
 		a.MinHealthyCN < 0 || a.MinHealthyGlobal < 0 || a.RecoverHealthy < 0 ||
-		a.BreakerThreshold < 0 || a.ForTicks < 0 || a.ClearTicks < 0 {
+		a.BreakerThreshold < 0 || a.ForTicks < 0 || a.ClearTicks < 0 || a.PoolPctThreshold < 0 {
 		return fmt.Errorf("alerting: 数值不得为负")
 	}
 	if a.IntervalSeconds == 0 {

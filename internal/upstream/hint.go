@@ -30,6 +30,12 @@ import (
 // ErrBadParams 皆有可能（Classify 词表不含 11133），hint 层自带判定（hint 是补充
 // 说明非权威分类，误判代价只是多一条中性补充说明）；其余走 Kind 一对一映射。
 func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
+	// 11-128 / 11128「请求被拦截，请重新发送」：渠道校验的**建议重发**暂停，与账号
+	// 无关。走到 hint 时同请求重发预算已经用完（handler 里 2 次），能做的只有等
+	// 这一轮过去重试，换号只会让下一个健康号撞同一堵墙。
+	if IsAdvisoryBlock(msg) {
+		return "upstream's channel check rejected this request (11-128) even after automatic resends; retry the turn — switching accounts will not help"
+	}
 	// 11103「Backend [x] is not supported」：模型的上游后端没启用/配置不全。上游自带的
 	// displayTips 就是「请换其他模型」，但客户端看到的那份在工作区里、日志里只剩一句
 	// 英文；这里点名「换号无用」，省掉一轮全池轮转与「账号是不是挂了」的误判。
@@ -83,10 +89,9 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 	case ErrSessionDead:
 		return "account session expired at upstream; the account is disabled until re-login"
 	case ErrHardCredit:
-		// 不能说「等签到恢复」：国际版账号**没有签到活动**（本网关日志：国际版签到
-		// 活动未开启，跳过），积分只能靠充值/订阅恢复。旧文案对 global 号的持有者
-		// 是一个永远不会兑现的承诺（issue #191 的延伸）。
-		return "account credits exhausted at upstream; CN accounts recover via the next daily check-in, global accounts need a top-up"
+		// 国际版签到活动 2026-12-16 起已开放（每日 25 积分），两域都能靠下一次签到
+		// 回血；其余缺口才靠充值/订阅（旧文案说 global 无签到活动，已过期）。
+		return "account credits exhausted at upstream; recover via the next daily check-in (when its reward is active) or top up"
 	case ErrUpstreamBusy:
 		// 11134 供应商过载：同属容量信号，但不是排队——换个模型是有效出路，说「队列满」
 		// 会把人引去查排队。
