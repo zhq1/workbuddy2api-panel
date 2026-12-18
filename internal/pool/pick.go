@@ -57,6 +57,11 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 
 // pickCost 是 pick 的实现；cost > 0 时叠加「扣完本次预估不跌破保留线」的候选过滤。
 func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost float64) *auth.Auth {
+	// 首轮官方客户端检测未完成时禁止选号：重启后的内存态空白期若选到客户端正在
+	// 使用的号，后续任何请求都是一次潜在的多点激活。首检同步执行，耗时≈pgrep+stat。
+	if !p.holdReady.Load() {
+		return nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -396,8 +401,8 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if realm != "" && e.a.Realm() != realm {
 			continue // 域过滤：池内跨 realm 的冷却账号不参与本 realm 兜底
 		}
-		if e.disabled || e.paused {
-			continue // 禁用/暂停选号的账号永不参与兜底
+		if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
+			continue // 禁用/暂停选号/官方客户端占用（手动标记或自动检测）的账号永不参与兜底
 		}
 		if e.modelCooled(now, model) {
 			continue // 兜底也不能绕过模型冷却或手动模型停牌。

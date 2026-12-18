@@ -111,6 +111,22 @@ func TestConfigExampleIsValid(t *testing.T) {
 		t.Errorf("pool.quota_scan_* 示例应为 360 / 4 / 3: %d / %d / %d",
 			c.Pool.QuotaScanIntervalMinutes, c.Pool.QuotaScanBatch, c.Pool.QuotaScanMaxFails)
 	}
+	// 官方客户端占用冻结：默认开启（仅在账户池暴露操作，未标记不冻结任何号）；
+	// 运行期状态在内存，不再有 poll_seconds（旧配置残留键被忽略，不报错）。
+	if !c.Pool.OfficialHold.Enabled || !strings.Contains(string(raw), `"official_hold"`) ||
+		!strings.Contains(string(raw), `"enabled"`) || !strings.Contains(string(raw), `"dir"`) {
+		t.Error("pool.official_hold 示例应存在且 enabled 默认 true（账户池可见即可）")
+	}
+	if strings.Contains(string(raw), `"poll_seconds"`) {
+		t.Error("official_hold 不应再暴露 poll_seconds（已改为内存态 + 按需对账，无轮询）")
+	}
+	// 客户端登录自动检测：默认开启，四个键必须在示例里看得见；周期默认 20 秒。
+	if !c.Pool.DesktopDetect.Enabled || c.Pool.DesktopDetect.IntervalSeconds != 20 ||
+		!strings.Contains(string(raw), `"desktop_detect"`) ||
+		!strings.Contains(string(raw), `"interval_seconds"`) || !strings.Contains(string(raw), `"auth_file"`) ||
+		!strings.Contains(string(raw), `"proc_match"`) {
+		t.Error("pool.desktop_detect 示例应存在、enabled 默认 true、interval_seconds 默认 20")
+	}
 	// 额度池使用率告警（issue #400）：默认关闭，两个键必须在示例里看得见。
 	if c.Alerting.PoolPctThreshold != 0 || !strings.Contains(string(raw), `"pool_pct_threshold"`) ||
 		!strings.Contains(string(raw), `"pool_pct_models"`) {

@@ -379,6 +379,52 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 | PUT | `/panel/api/accounts/{uid}/proxy` | 保存 `{"mode":"random"}`、`{"mode":"direct"}` 或 `{"mode":"fixed","proxy_id":"..."}` |
 | PUT | `/panel/api/proxies/realm/{realm}` | 同上格式，保存 `cn` / `global` 的分区默认出口 |
 
+### 官方客户端占用冻结（防多点识别，默认开启）
+
+同一账号若被 WorkBuddy 官方客户端和本网关同时驱动，上游可能判定为「单账号多点激活」，表现为客户端被强制退出、接口被拒甚至账号禁言。`pool.desktop_detect`（默认 `enabled: true`）用于避免这种情况：检测到某 uid 正被本机官方客户端使用时，网关冻结该号在本项目的全部主动操作。已发出且正在读取的 SSE 流不强杀；但该号的后续请求（重试、换路、探针、保活）一律拒发。
+
+冻结范围：**该号的全部上游出站请求**——选号（含兜底选择）、余额、保号、签到、活跃、旅行、成长、配额扫描、额度窗口探针、能力探针、任务/活动/领取、token 刷新，以及网关 chat 请求。实现上是账户池独立的 `desktopHeld` 位，与人工「标记占用」（`officialHeld`）正交叠加；两者都命中时按冻结处理。
+
+两道闸门，缺一不可：
+
+1. **入口闸门**：选号、各排程任务、面板单号/全池按钮、后台作业、配额扫描目标均按 uid 过滤冻结号，避免任务状态被推进。
+2. **出站闸门**：`upstream.Client.do()` 是所有账号感知上游请求的唯一出口（`AllowDispatch = pool.CanTouch`）。冻结号或判定未就绪时在此直接拒绝，**一个包都不发到上游**。即使将来新增业务入口忘了判 held，也不会造成客户端与网关双续期。本地拒发不会写冷却/连败计数。
+
+**启动就绪门**：`desktopHeld` 刻意不落盘，进程重启后内存态必然清零。因此装配期先把 `holdReady` 置 false，同步跑首轮检测（含「客户端未运行」这一确定结论）后才放行。首轮检测失败（进程探测命令报错、认证文件损坏）时保持 false：**全部账号的选号与主动任务停手**，网关请求也被出站闸门拒绝，直到后续某轮检测成功。日志会打印「冻结判定未就绪」。这是刻意选择的 fail-safe——宁可短暂不可用，也不在未知状态下双续期。
+
+识别链路（每 20 秒一轮，配置 `pool.desktop_detect`）：
+
+1. **进程门控**：Unix（macOS / Linux）用 `pgrep -f` 匹配 `~/.workbuddy/app` 或经典 `CodeBuddyExtension`；Windows 用 `tasklist` 查 `WorkBuddy.exe`。客户端没开 → 全量解冻，且完全不读认证文件。探测命令本身报错 → fail-safe，保持现状不误解冻。
+2. **认证文件**：按平台候选路径 `stat`，mtime 未变不读内容，变化才解析 `.account.uid` 与 `.auth.expiresAt`（过期视为未登录）。多个候选同时存在时取 mtime 最新且有效的 uid。三端默认路径：
+   - 新版（三端通用）：`~/.workbuddy/auth/workbuddy-desktop.info`
+   - macOS 经典：`~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`
+   - Windows 经典：`%LOCALAPPDATA%` 与 `%APPDATA%` 下 `CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info`（两处都探）
+   - Linux 经典：`$XDG_CONFIG_HOME`（回落 `~/.config`）下 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`
+   - 国际版同名 `workbuddy-desktop-ai.info` 也作为候选
+3. **差异同步**：uid 命中池内账号 → 冻结该号；退出 / 切号 / token 过期 → 自动恢复。冻结态纯内存，**不写 state.json、不标脏、不落盘**；状态变化才打日志。
+
+配置键（面板「配置 → 官方客户端占用冻结」，改动需重启生效）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `pool.desktop_detect.enabled` | `true` | 总开关；关闭退回仅人工标记模式 |
+| `pool.desktop_detect.interval_seconds` | `20` | 周期 1~300 秒 |
+| `pool.desktop_detect.auth_file` | `""` | 非空时覆盖所有平台默认候选；清空恢复自动探测 |
+| `pool.desktop_detect.proc_match` | `""` | Unix=pgrep ERE 模式，Windows=映像名；官方客户端改名时用；清空恢复默认 |
+
+账户池对该号显示「官方客户端使用中·自动冻结」并高亮，自动冻结期间按钮不可用（人工无权解除，须退出客户端）。人工冻结仍可在账户池点「标记占用 / 解除」。
+
+#### 添加账户时的占用预检 + 30 分钟冷静期
+
+新账号入池（OAuth 登录 / cockpit 导入）时额外做一次占用预检，专治「刚添加的号立刻签到/保活，与客户端双续期被强退」这个高发窗口：
+
+1. **正挂着** → 立即冻结，原因 `desktop_online`。判据：客户端进程在线且认证 uid 命中新 uid。
+2. **最近 30 分钟内登录过** → 先冻结 30 分钟，原因 `recent_login`。判据：当前认证 uid 命中且 `auth.lastRefreshTime` 在窗口内，或同目录 `*.observation.json` 里该 uid 有窗口内的 `auth.recovery` 事件（覆盖「当前登的是别的号、但这个号刚登过」）。
+3. **到期复查**：30 分钟后重检，仍被挂着/又登录 → 续期 30 分钟；不再占用 → 自动解除。重检器只遍历内存中的到期表，到期才读一次认证文件，无周期磁盘轮询。
+4. **信号不足/读取失败** → fail-safe 不冻结，不阻断账号入池。
+
+冷静期的冻结态与到期时刻写入 `state.json`（键 `hold_until` / `hold_reason`），**重启不丢**——避免重启窗口把冷静期号当成未冻结又续期。账户池对这类号显示「刚登录官方客户端·冷静期」并给出到期时刻；到期自动复查。这个冻结与手动标记一样按 `officialHeld` 判定，所有入口/出站闸门同样生效。
+
 ### 订阅内容直接导入
 
 除了逐行 URL，同一个输入框也接受**订阅正文**，自动识别三种形态：

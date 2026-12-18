@@ -27,6 +27,12 @@ func (p *Panel) accountByUID(w http.ResponseWriter, uid string) *auth.Auth {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return nil
 	}
+	// 冻结号或首检未完成时，任务查询/接受/领取/自动任务一律不发上游。
+	// 统一放在取号处，覆盖本文件所有单账号端点。
+	if !p.canTouch(uid) {
+		writeErr(w, http.StatusLocked, heldMessage)
+		return nil
+	}
 	return a
 }
 

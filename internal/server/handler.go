@@ -2343,6 +2343,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if uerr == nil && terr != nil {
+			// 官方客户端占用冻结：本地主动拒发，上游没看到任何请求。不喂连败/出口
+			// 冷却、不计熔断，直接换号（正常路径 pick 已过滤 held，这里是兜底）。
+			if errors.Is(terr, upstream.ErrAccountHeld) {
+				st.status = http.StatusServiceUnavailable
+				lastErr = terr
+				continue
+			}
 			// 网络层抖动：只换号，不喂熔断计数（传输层错误对连续失败连坐熔断过于严苛）。
 			// 连败兜底（issue #114）：喂连败计数——连不上上游是「不知道原因的失败」，
 			// 连败 N 次临时出池，单次/偶发不罚（NoteFailures 内部达阈才动作）。

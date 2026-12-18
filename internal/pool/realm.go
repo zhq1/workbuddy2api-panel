@@ -39,6 +39,11 @@ const (
 // AvailableUIDsForRealm 同 AvailableUIDs，但仅返回 Realm()==realm 的账号。
 // realm=="" 退化为 AvailableUIDs（现状语义）。
 func (p *Pool) AvailableUIDsForRealm(realm string) []string {
+	// 首轮官方客户端检测未完成时没有「可用」这个概念：先返回空，
+	// 否则模型目录/批量探测会在未知状态下打上游。
+	if !p.holdReady.Load() {
+		return []string{}
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()

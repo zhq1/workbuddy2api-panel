@@ -185,6 +185,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, fmt.Sprintf("%s: uid=%s 凭据落盘失败（%v），新令牌只在内存里生效，请检查凭证目录后重新导入一次", ia.src, ia.uid, err))
 		}
 		p.cfg.Pool.Add(ia.a)
+		p.checkAddedAccountHold(ia.uid) // 新导入账号：命中官方客户端占用则冻结
 		p.cfg.Pool.Revive(ia.uid)
 		// 标签只从备份写回、且仅在备份带了标签时：同 uid 覆盖时 upsertLocked 只换
 		// 凭证、保留 entry，本地备注/分组原样在；备份里没标签就绝不能把本地清空。

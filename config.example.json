@@ -181,7 +181,19 @@
     "quota_scan_interval_minutes": 360,
     "quota_scan_batch": 4,
     "quota_scan_models": [],
-    "quota_scan_max_fails": 3
+    "quota_scan_max_fails": 3,
+    "_comment_official_hold": "官方客户端占用冻结（默认开启）：在账户池点『标记』即用内存冻结该号选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全部自动任务；in-flight 的 chat 会话不打断。点『解除』恢复。功能开启本身不冻结任何账号、不轮询磁盘。dir 仅用于启动一次对账与按需扫描接口（兼容外部 touch/rm 标记文件的工作流）；留空 = <state_file 同级>/official_hold。",
+    "official_hold": {
+      "enabled": true,
+      "dir": ""
+    },
+    "_comment_desktop_detect": "官方客户端登录自动检测（默认开启）：本机 WorkBuddy 客户端进程在线、且其认证文件里的 uid 命中账户池某号时，自动冻结该号全部操作（选号+签到/保活/余额/活跃/旅行/成长/配额扫描），进程退出或切号自动恢复。纯内存态、不写磁盘；进程门控 + 文件 mtime 缓存，未变化不读文件内容，常态近零 I/O。三端自动探测认证路径：macOS ~/.workbuddy/auth 与 Library/Application Support/CodeBuddyExtension；Windows LOCALAPPDATA/APPDATA 下 CodeBuddyExtension；Linux XDG_CONFIG_HOME 或 ~/.config 下 CodeBuddyExtension。进程门控 Unix 用 pgrep -f，Windows 用 tasklist 查 WorkBuddy.exe。interval_seconds 默认 20（范围 1-300）；auth_file 非空则覆盖路径探测；proc_match 非空则覆盖进程匹配（Unix=pgrep ERE，Windows=映像名）。关闭则退回纯手动标记模式。",
+    "desktop_detect": {
+      "enabled": true,
+      "interval_seconds": 20,
+      "auth_file": "",
+      "proc_match": ""
+    }
   },
   "session_sticky": {
     "enabled": true,

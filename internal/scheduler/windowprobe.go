@@ -291,6 +291,11 @@ func (s *Scheduler) fireCapabilityProbe(ctx context.Context, uid, model string) 
 // fireProbe 发一次探针请求。mode 决定请求体与判据，其余（超时、错误分类、
 // 429/限流解析）完全共用——两条探针不该有两份容易漂移的解析。
 func (s *Scheduler) fireProbe(ctx context.Context, w pool.ModelWindow, mode probeMode) (opened, limited bool, resetAt time.Time, detail string) {
+	// 探针是真计费 chat 请求，冻结号一律不发；直接返回，不删窗口记录，
+	// 让解冻后的下一轮继续尝试（删了就永久丢了这个待开窗口）。
+	if !s.canTouch(w.UID) {
+		return false, false, time.Time{}, "账号被官方客户端占用或冻结判定未就绪，探针暂停"
+	}
 	a := s.cfg.Pool.AuthFor(w.UID)
 	if a == nil {
 		return false, false, time.Time{}, "账号已不在池中"

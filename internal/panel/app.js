@@ -576,6 +576,9 @@ setTimeout(() => {
 /* ── 账号池 ───────────────────────────────────────────────────────── */
 let accRealmFilter = 'all';
 let lastAccountsList = [];
+// 官方客户端占用冻结是否已启用（overview 透出）。账户池据此显示状态徽标与行内「标记/解除」按钮。
+let officialHoldEnabled = false;
+let desktopDetectEnabled = false;
 /* 分组筛选（issue #159）：'' = 全部分组。lastVisibleAccounts 是当前表格真正渲染的行，
    「组内批量」只对它生效——作用域与用户眼前看到的行一致，不会误伤被筛掉的账号。 */
 let accGroupFilter = '';
@@ -613,6 +616,7 @@ function syncAccSelBar() {
 const ACC_STATES = [
   ['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
   ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['paused', '已暂停选号'],
+  ['official_held', '官方客户端占用'],
   ['ok', '正常'],
 ];
 let accStateFilter = prefGet('accState');
@@ -626,6 +630,9 @@ let accStateFilter = prefGet('accState');
 function accStateOf(s) {
   const st = s.auth_state || '';
   if (st && st !== 'ok') return st;
+  // 官方客户端占用冻结优先于 paused 展示（更强：选号 + 全部自动任务都停）。
+  // desktop_held=客户端登录自动检测，official_held=手动标记，两者同归此类。
+  if (s.official_held || s.desktop_held) return 'official_held';
   if (s.paused) return 'paused';
   return st;
 }
@@ -731,6 +738,8 @@ function renderAccounts(list) {
   // 「探活」是冻结态专属动作，占独立槽位；整表没有冻结账号时连那一列都不占，
   // 否则中间会空出一条无意义的缝。判定式与行内 cool 同源（只看是否 > 0）。
   const nowF = Date.now();
+  // 首轮 overview 到达前该全局尚未赋值；typeof 守卫让渲染在冷启动/测试切片下也不炸。
+  const holdOn = typeof officialHoldEnabled !== 'undefined' && officialHoldEnabled === true;
   const anyFrozen = filtered.some(s => s.disabled || Math.max(s.cool_remaining_sec || 0,
     (new Date(s.breaker_until || 0) - nowF) / 1000, (new Date(s.degrade_until || 0) - nowF) / 1000) > 0);
   setHTML(tb, filtered.map(s => {
@@ -744,6 +753,17 @@ function renderAccounts(list) {
     if (s.disabled) {
       cls = 'off';
       tag = '<span class="tag bad">' + (ACC_STATES.find(([k]) => k === s.auth_state)?.[1] || '已禁用') + '</span>';
+    }
+    // 官方客户端占用冻结：比暂停更强——选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全停。
+    // desktop_held=客户端在线自动冻结（不可人工解除），official_held=手动标记。
+    else if (s.desktop_held) { cls = 'off held'; tag = '<span class="tag warn">官方客户端使用中 · 自动冻结</span>'; }
+    else if (s.official_held) {
+      cls = 'off held';
+      const heldTag = s.hold_reason === 'recent_login' ? '刚登录官方客户端 · 冷静期'
+        : s.hold_reason === 'desktop_online' ? '官方客户端在线 · 占用冻结'
+        : '官方客户端占用 · 手动标记';
+      tag = '<span class="tag warn">' + heldTag + '</span>' +
+        (s.hold_until ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">到期自动复查：' + esc(new Date(s.hold_until).toLocaleString('zh-CN')) + '（仍被占用则续期）</div>' : '');
     }
     // 暂停选号：与禁用同属「不可选」，但照常保号（吸收上游 fd835df）
     else if (s.paused) { cls = 'off'; tag = '<span class="tag warn">已暂停选号</span>'; }
@@ -826,6 +846,13 @@ function renderAccounts(list) {
         + (c.win_tokens ? '（本窗口 ' + c.win_tokens + ' tok）' : '')).join('\n');
     }
     const frozen = s.disabled || cool > 0;
+    // 官方客户端占用号：网关已冻结该号全部上游操作（canTouch=false）。前端必须同步
+    // 禁用签到/余额/任务/探活——这些按钮点了后端统一回 423，等于白点；更糟的是用户
+    // 会反复点、以为「怎么又不生效」。禁用它们，并把原因写进 title。
+    // 注意：停「选号」的暂停/解冻按钮不在此列——它们不动上游，且「解除占用」必须留着。
+    const held = s.official_held || s.desktop_held;
+    const heldDis = held ? ' disabled' : '';
+    const heldTitle = ' title="官方客户端占用中：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
     // 无个人成长体系的账号（企业版 / 静态 API Key）：签到与成长任务端点在上游对自己
     // 恒失败，按钮点了只会报错，故不渲染；「额度」按钮走企业口径端点照常可用。
     const personal = !(s.enterprise || s.api_key);
@@ -867,15 +894,27 @@ function renderAccounts(list) {
         // 「探活」单独占一槽（仅封禁态渲染）：它与「解冻」是两个独立动作，若挤在同一
         // 槽里输出两个按钮，冻结行的列数就与其它行不同，整列又会错位。
         (personal ?
-          '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到：重复签发不了积分，点击只是重查状态并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>' : ''),
-        '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>',
+          '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (held ? heldDis + heldTitle : (s.checkin_done ? ' title="今日已签到：重复签发不了积分，点击只是重查状态并刷新余额"' : '')) + '>' + (s.checkin_done ? '已签' : '签到') + '</button>' : ''),
+        '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (held ? heldDis + heldTitle : (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '')) + '>' + (s.enterprise ? '额度' : '余额') + '</button>',
         (personal ?
-          '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>' : ''),
-        (frozen ? '<button class="xs ghost" data-a="probe_ban" data-u="' + esc(s.uid) + '" title="只读探测上游是否已解封：不 revive、不参与选号、不改任何状态">探活</button>'
+          '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '"' + (held ? heldDis + heldTitle : '') + '>任务</button>' : ''),
+        (frozen ? '<button class="xs ghost" data-a="probe_ban" data-u="' + esc(s.uid) + '"' + (held ? heldDis : '') + ' title="' + (held ? '官方客户端占用中，探测已禁用' : '只读探测上游是否已解封：不 revive、不参与选号、不改任何状态') + '">探活</button>'
                 : (anyFrozen ? '' : null)),
-        (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
+        // 官方占用冻结：official_held=手动标记（可解除）；desktop_held=客户端在线
+        // 自动冻结（人工无权解除，退出客户端/切号自动恢复）。占用期间不暴露
+        // pause/resume，避免用暂停冒充解除。
+        (s.desktop_held
+                ? '<button class="xs ghost" disabled title="官方客户端在线，自动冻结中；退出客户端或切换账号后自动恢复">自动冻结中</button>'
+                : s.official_held ? (holdOn
+                ? '<button class="xs warn" data-a="unhold" data-u="' + esc(s.uid) + '" title="解除官方占用：恢复选号与全部自动任务">解除</button>'
+                : '<button class="xs ghost" disabled title="官方占用冻结功能未启用">占用中</button>')
+                : (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
                 : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '">恢复选号</button>'
-                            : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (personal ? '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额' : '退出选号，但照常保活 / 刷新额度') + '">暂停选号</button>')),
+                            : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (personal ? '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额' : '退出选号，但照常保活 / 刷新额度') + '">暂停选号</button>'))),
+        // 独立槽位：未占用号可一键标记；功能关闭或已冻结时输出空槽保持栅格对齐。
+        (holdOn && !s.official_held && !s.desktop_held
+                ? '<button class="xs ghost" data-a="hold" data-u="' + esc(s.uid) + '" title="标记该号正被 WorkBuddy 官方客户端使用：立即冻结选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描">标记占用</button>'
+                : ''),
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>'),
         '<button class="xs ghost" data-a="remark" data-u="' + esc(s.uid) + '" title="给这个账号起个备注（存服务端，跨浏览器保留）">备注</button>',
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>',
@@ -1097,10 +1136,30 @@ if ($('navUpdate')) $('navUpdate').onclick = () => {
 // 跳过表格重渲染：重建 innerHTML 会丢掉行内焦点与悬停，29 个号就是每 5 秒抖一次。
 let overviewSig = '';
 
+// renderOfficialHoldBadge 账户池顶部状态徽标：默认开启时明确可见，未标记任何号
+// 也显示「已启用 · 0 占用」。独立成函数便于逐状态测试（启用/禁用/计数）。
+function renderOfficialHoldBadge(d) {
+  const ohBadge = $('accOfficialHoldState');
+  if (!ohBadge) return;
+  const manual = Number(d.official_held) || 0;
+  const auto = Number(d.desktop_held) || 0;
+  const total = d.held_total != null ? (Number(d.held_total) || 0) : (manual + auto);
+  const autoOn = typeof desktopDetectEnabled !== 'undefined' && desktopDetectEnabled === true;
+  ohBadge.className = 'tag ' + (officialHoldEnabled || autoOn ? 'warn' : 'off');
+  ohBadge.textContent = (officialHoldEnabled || autoOn)
+    ? '官方占用冻结：已启用 · ' + total + ' 个占用（自动 ' + auto + ' / 手动 ' + manual + '）'
+    : '官方占用冻结：未启用（需在 config.json 设 pool.official_hold.enabled 或 desktop_detect.enabled=true）';
+  ohBadge.title = autoOn
+    ? '客户端在线且认证 uid 命中即自动冻结，退出客户端/切号自动恢复（不可人工解除）；也可在账号行手动「标记/解除」。'
+    : '账号行点「标记」即冻结全部自动任务；点「解除」恢复。自动检测关闭中。';
+}
+
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
     overviewData = d;
+    officialHoldEnabled = d.official_hold_enabled === true;
+    desktopDetectEnabled = d.desktop_detect_enabled === true;
     if (d.proxy_pool) proxyData = d.proxy_pool;
     // 应用服务端透出的自动刷新间隔（首轮 overview 之后即生效；后续不变则不重建表）。
     if (d.poll_interval_sec !== undefined && d.poll_interval_sec !== null) {
@@ -1122,6 +1181,10 @@ async function loadOverview(quiet) {
     $('sDisabled').textContent = d.disabled;
     // 暂停选号单列（issue #125）：它只关选号、照常签到保活，与禁用是两种状态。
     if ($('sPaused')) $('sPaused').textContent = d.paused == null ? '-' : d.paused;
+    // 官方客户端占用冻结单列：选号 + 全部自动任务都停，与暂停/禁用并列。
+    // 占用计数含自动检测+手动标记（held_total 为两者并集去重）。
+    if ($('sOfficialHeld')) $('sOfficialHeld').textContent = d.held_total == null ? '-' : d.held_total;
+    renderOfficialHoldBadge(d);
     const creditSum = summarizeRealmCredits(d.accounts || []);
     $('sCredits').textContent = formatRealmCreditVal(creditSum.total, true);
     if ($('sCreditsExpBadge')) {
@@ -1297,6 +1360,7 @@ $('accBody').addEventListener('click', async ev => {
   if (a === 'remark') { openRemarks(u); return; }
   if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
   if (a === 'disable' && !confirm('禁用后该账号不再参与选号（保号任务默认也跳过），需手动解冻才能恢复。若只是想临时让位、仍要保号，请改用「暂停选号」。确认禁用？')) return;
+  if (a === 'hold' && !confirm('标记后该号立即停止选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全部自动任务，避免官方客户端多端识别强制退出。确认标记？')) return;
   b.disabled = true;
   try {
     if (a === 'checkin') {
@@ -1333,6 +1397,13 @@ $('accBody').addEventListener('click', async ev => {
     } else if (a === 'resume') {
       await api('accounts/' + encodeURIComponent(u) + '/resume', { method: 'POST' });
       toast('已恢复选号', 'ok');
+    } else if (a === 'hold' || a === 'unhold') {
+      // 内存态：标记即冻结选号 + 全部自动任务，解除即恢复；无磁盘扫描。
+      const held = a === 'hold';
+      await api('accounts/' + encodeURIComponent(u) + '/official_hold', {
+        method: 'POST', body: JSON.stringify({ held: held }),
+      });
+      toast(held ? '已标记官方占用：选号与全部自动任务已冻结' : '已解除官方占用：选号与自动任务已恢复', 'ok');
     } else if (a === 'tasks') {
       openTasks(u);
     } else if (a === 'remove') {
@@ -1421,9 +1492,9 @@ if ($('accGroupFilter')) {
    逐号打已有的单号接口——不新增批量端点，也不改调度器。签到跳过企业版/静态 Key
    与已禁用号：它们的签到端点注定 4xx，统计里不该算失败。 */
 const GROUP_ACT = {
-  checkin: { verb: '签到', ok: s => !s.enterprise && !s.api_key && !s.disabled },
-  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled },
-  resume: { verb: '恢复选号', ok: s => s.paused },
+  checkin: { verb: '签到', ok: s => !s.enterprise && !s.api_key && !s.disabled && !s.official_held && !s.desktop_held },
+  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held },
+  resume: { verb: '恢复选号', ok: s => s.paused && !s.official_held && !s.desktop_held },
 };
 if ($('accGroupActions')) {
   $('accGroupActions').addEventListener('click', async ev => {
@@ -1469,8 +1540,8 @@ if ($('accGroupActions')) {
    组内批量同思路）。顺序执行、失败逐个记名；两种动作都影响在线请求，先确认再动手。
    作用域 = accSel（跨筛选保留的勾选集合），与「组内批量」按当前视图取目标不同。 */
 const SEL_ACT = {
-  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled },
-  resume: { verb: '恢复选号', ok: s => s.paused && !s.disabled },
+  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held },
+  resume: { verb: '恢复选号', ok: s => s.paused && !s.disabled && !s.official_held && !s.desktop_held },
 };
 
 async function runSelBatch(actKey, targets, question) {
@@ -2523,6 +2594,12 @@ const CFG_MAP = {
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
   reserve_credits: ['pool', 'reserve_credits'], reserve_credits_soft: ['pool', 'reserve_credits_soft'],
+  // 官方客户端占用冻结（防多点识别）：四项都只在启动装配期读，面板改完需重启。
+  // auth_file / proc_match 已列入 CLEARABLE_CFG：清空 = 恢复平台默认探测。
+  desktop_detect_enabled: ['pool', 'desktop_detect', 'enabled'],
+  desktop_detect_interval_seconds: ['pool', 'desktop_detect', 'interval_seconds'],
+  desktop_detect_auth_file: ['pool', 'desktop_detect', 'auth_file'],
+  desktop_detect_proc_match: ['pool', 'desktop_detect', 'proc_match'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],
@@ -2569,7 +2646,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -2875,7 +2952,10 @@ async function pollLogin() {
       $('addReady').hidden = true;
       $('addDone').hidden = false;
       const warn = r.balance_error ? '；但余额校验失败：' + r.balance_error + '（若持续 401，请在浏览器退出腾讯账号后重登）' : '';
-      $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中' + warn;
+      const holdWarn = r.hold_reason === 'recent_login' ? '；检测到该号刚登录过官方客户端，已标记占用 ' + (r.hold_until ? new Date(r.hold_until).toLocaleString('zh-CN') : '30 分钟') + ' 并暂停签到/保活'
+        : r.hold_reason === 'desktop_online' ? '；检测到该号正被官方客户端使用，已冻结全部操作'
+        : '';
+      $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中' + holdWarn + warn;
       invalidatePackages(); // 凭据换新：缓存里的旧 401 行必须作废
       setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
     }
@@ -4892,7 +4972,7 @@ function renderExpirySnapshot(d) {
       return days !== null && days >= 0;
     });
     if (!bs.length) continue;  // 无未来批次（长期包/已清空）不入表
-    rows.push({ a, bs, tier: a.disabled ? 'off' : (a.paused ? 'paused' : 'ok') });
+    rows.push({ a, bs, tier: a.disabled ? 'off' : (a.official_held || a.desktop_held || a.paused ? 'paused' : 'ok') });
   }
   // 按最早到期日升序；同一天按昵称/uid 兜底，保证多次刷新顺序稳定。
   rows.sort((x, y) => {
@@ -6110,7 +6190,7 @@ function renderBalanceFoot(rows, now, winDays) {
   rows.forEach(s => {
     const a = acctStateOf(s.uid);
     if (!a) { usable += 1; return; } // 无状态记录：按可用计（不无端扣减）
-    if (!a.disabled && !a.paused) usable += 1;
+    if (!a.disabled && !a.paused && !a.official_held && !a.desktop_held) usable += 1;
   });
   host.innerHTML = '<tr>' +
     '<td class="mark" aria-hidden="true"></td>' +
@@ -6160,7 +6240,7 @@ async function loadBalance() {
     let usableCount = 0;
     rows.forEach(s => {
       const a = acctStateOf(s.uid);
-      if (!a || (!a.disabled && !a.paused)) usableCount += 1;
+      if (!a || (!a.disabled && !a.paused && !a.official_held && !a.desktop_held)) usableCount += 1;
     });
     const st = $('bhStats');
     if (st) st.innerHTML =
@@ -6179,6 +6259,7 @@ async function loadBalance() {
         // 但要让读者知道「之后不再更新」的原因，否则会把断更误读成没在用。
         const mark = !a ? ''
           : a.disabled ? '<span class="tag bad" style="margin-left:6px">' + esc(disabledKind(a.reason).label) + '</span>'
+          : (a.official_held || a.desktop_held) ? '<span class="tag warn" style="margin-left:6px">官方占用</span>'
           : a.paused ? '<span class="tag warn" style="margin-left:6px">暂停选号</span>'
           : '';
         const nm = s.name || s.uid.slice(0, 8);

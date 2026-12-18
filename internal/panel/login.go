@@ -580,6 +580,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "save auth: "+saveErr.Error())
 		return
 	}
+	// 新账号占用检测（main 注入）：刚登录的号若正被/刚被官方客户端使用，先冻结，
+	// 避免紧随其后的签到 / 余额刷新 / 新账号任务触发多点激活强制退出。
+	// 必须在 Revive 之前——Revive 不清 held，但顺序上先冻结更直观；检测失败
+	// fail-safe 不冻结，不阻断登录。
+	addedHold := p.checkAddedAccountHold(acct.UID)
 	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
 
 	// 出口随号落定：这次登录用的节点立刻写成该号的固定绑定，下面的注册激活/签到/
@@ -601,7 +606,13 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	checkinMsg := ""
 	remain := int64(-1)
 	total := int64(0)
-	if sess.realm == "global" {
+	// 官方客户端占用号：入池检测已冻结该号，跳过签到此时的全部上游动作（注册激活 /
+	// trial / 签到 / 余额），否则「刚添加就被占用」的号仍会多点续期——正是要防的场景。
+	// 底层 Client.do 的 AllowDispatch 也会拦，但这里提前跳过能避免误导性的错误文案。
+	if !p.canTouch(acct.UID) {
+		checkinMsg = "已标记官方客户端占用：签到/余额刷新已跳过，避免多点激活强制退出"
+		log.Printf("panel: 新账号 uid=%s 入池即被占用冻结，跳过登录后签到/余额刷新", acct.UID)
+	} else if sess.realm == "global" {
 		// 注册激活（幂等）：region required 时自动补地区（白名单首个，HK）后重新激活。
 		// 失败不阻断登录结果（auth 已落盘），只在返回字段里体现。
 		if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
@@ -627,15 +638,17 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	balanceErr := ""
-	if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
-		remain, total = rm, tt
-		p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
-	} else {
-		// 凭据已落盘但上游仍拒绝 billing（典型：旧会话没清干净 / 渠道降级 token）。
-		// 不判登录失败（chat 可能可用），但必须如实回传，否则运维只会看到「已添加」
-		// 却继续 401，误以为重新登录没用。
-		balanceErr = err.Error()
-		log.Printf("panel: 登录后余额校验失败 uid=%s: %v", acct.UID, err)
+	if p.canTouch(acct.UID) {
+		if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
+			remain, total = rm, tt
+			p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
+		} else {
+			// 凭据已落盘但上游仍拒绝 billing（典型：旧会话没清干净 / 渠道降级 token）。
+			// 不判登录失败（chat 可能可用），但必须如实回传，否则运维只会看到「已添加」
+			// 却继续 401，误以为重新登录没用。
+			balanceErr = err.Error()
+			log.Printf("panel: 登录后余额校验失败 uid=%s: %v", acct.UID, err)
+		}
 	}
 
 	p.loginMu.Lock()
@@ -655,6 +668,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		"checkin_message": checkinMsg,
 		"balance_error":   balanceErr,
 		"proxy":           bound,
+		"hold_reason":     addedHold.Reason,
+		"hold_until":      addedHold.Until,
 	})
 }
 

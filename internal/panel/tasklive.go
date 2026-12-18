@@ -135,8 +135,8 @@ func (p *Panel) collectLiveTasks() []liveTaskAccount {
 	var wg sync.WaitGroup
 
 	for i, st := range stats {
-		if st.Disabled {
-			continue
+		if st.Disabled || !p.canTouch(st.UID) {
+			continue // 官方客户端占用：在线任务探测不发上游
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {

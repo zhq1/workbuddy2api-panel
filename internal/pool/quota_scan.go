@@ -36,13 +36,16 @@ func (p *Pool) QuotaScanTargets(models []string, maxCostPerAcct int, now time.Ti
 	if maxCostPerAcct <= 0 {
 		maxCostPerAcct = 8
 	}
+	if !p.holdReady.Load() {
+		return nil // 冻结判定未就绪：配额扫描是真计费请求，必须等首检完成
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
 	out := make([]QuotaScanTarget, 0, len(p.byUID)*2)
 	for uid, e := range p.byUID {
-		if e.disabled || e.paused {
-			continue // 停用/暂停的号不主动打上游
+		if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
+			continue // 停用/暂停/官方占用（手动标记或自动检测）的号不主动打上游
 		}
 		realm := e.a.Realm()
 		if len(models) > 0 {

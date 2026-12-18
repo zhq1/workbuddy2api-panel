@@ -124,6 +124,11 @@ func (p *Panel) tasksScanAll(w http.ResponseWriter, r *http.Request) {
 			items[i].SkipReason = "账号已禁用"
 			continue
 		}
+		if !p.canTouch(st.UID) {
+			items[i].Skipped = true
+			items[i].SkipReason = "官方客户端占用，已暂停上游查询"
+			continue
+		}
 		wg.Add(1)
 		go func(i int, uid string) {
 			defer wg.Done()
@@ -294,9 +299,13 @@ func (p *Panel) startGrowthQueue(concurrency int, notify bool) (started bool, to
 	var wg sync.WaitGroup
 	for i, st := range states {
 		scanAccounts[i] = scanAccountItem{UID: st.UID, Nickname: st.Nickname, Realm: st.Realm}
-		if st.Disabled {
+		if st.Disabled || !p.canTouch(st.UID) {
 			scanAccounts[i].Skipped = true
-			scanAccounts[i].SkipReason = "账号已禁用"
+			if st.Disabled {
+				scanAccounts[i].SkipReason = "账号已禁用"
+			} else {
+				scanAccounts[i].SkipReason = "官方客户端占用，已暂停上游查询"
+			}
 			continue
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
@@ -582,7 +591,7 @@ func (p *Panel) schoolVouchers(w http.ResponseWriter, r *http.Request) {
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 	for i, st := range accts {
-		if st.Disabled {
+		if st.Disabled || !p.canTouch(st.UID) {
 			continue // 未占位，行末统一压掉
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)

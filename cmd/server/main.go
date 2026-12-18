@@ -171,6 +171,10 @@ func main() {
 	store := redisstore.New(cfg.Upstash.URL, cfg.Upstash.Token)
 
 	p := pool.New(cfg.StateFile)
+	// 官方客户端占用判定在首轮检测完成前一律视为「未知」：此时选号/保活/签到/
+	// 余额/配额扫描全部停手。检测在装配末尾同步跑首轮并放行；失败则持续关闭，
+	// 消除「desktopHeld 不落盘 + 重启清零 + 调度器先跑」的双续期窗口。
+	p.SetHoldReady(false)
 	// 停机序：先 pool.Close()（最后一次 Flush → SaveState 已提交到 store），
 	// 再 store.Close() 排空在途异步写（最后一笔 Redis 镜像必须写完才关连接）。
 	defer func() {
@@ -239,6 +243,11 @@ func main() {
 	// 账号级出站节拍：do() 每次出站前按 uid 预约间隔（pool 的 DispatchWait）。
 	// 方法值读的是 Pool 当前快照，热重载不需要重新赋值。
 	up.BeforeDispatch = p.DispatchWait
+
+	// 官方客户端占用冻结的最后一道收口：所有账号感知上游请求（chat/探针/刷新/
+	// 签到/保活/任务/活动）在 do() 里按 uid 裁决。holdReady=false（首检未完成）
+	// 或 uid 被冻结时直接拒绝，一个包都不发到上游，杜绝双续期。
+	up.AllowDispatch = p.CanTouch
 
 	// 出站 ClientHello 指纹档位：默认 node（复刻官方 Node/OpenSSL 的 JA3/JA4）。
 	// 配 go 才退回 crypto/tls 原生形态——唯一用途是指纹导致握手异常时紧急回滚。
@@ -592,6 +601,9 @@ func main() {
 	log.Printf("[credithist] 积分历史已启用: %s", stateSibling(cfg.StateFile, "credit-history.json"))
 
 	updateManager := updater.New(appVersion, appRepository, *cfgPath, updateSettingsFrom(cfg))
+	// 新账号入池占用检测：登录/导入后立即判定该 uid 是否被官方客户端占用或最近
+	// 登录过，命中则冻结并设冷静期；到期重检器内存遍历到期表，无轮询磁盘。
+	addedHold := newAddedAccountDetector(cfg, p)
 	var pn *panel.Panel
 	pn = panel.New(panel.Config{
 		Pool:       p,
@@ -622,12 +634,16 @@ func main() {
 		QuotaScanIntervalMinutes: cfg.Pool.QuotaScanIntervalMinutes,
 		QuotaScanBatch:           cfg.Pool.QuotaScanBatch,
 		// 后台任务的自动触发开关与成长任务排程共用热配置（schedule.growth_enabled）。
-		AutoTasksEnabled: sch.GrowthEnabled,
-		AuthDir:          cfg.AuthDir,
-		APIKey:           cfg.APIKey,
-		RedisMode:        redisMode,
-		StickyCount:      sessCount,
-		RescueToday:      server.RescueToday,
+		AutoTasksEnabled:     sch.GrowthEnabled,
+		AuthDir:              cfg.AuthDir,
+		OfficialHoldDir:      officialHoldDir(cfg),
+		OfficialHoldEnabled:  cfg.Pool.OfficialHold.Enabled,
+		DesktopDetectEnabled: cfg.Pool.DesktopDetect.Enabled,
+		OnAccountAdded:       addedHold.onAccountAdded,
+		APIKey:               cfg.APIKey,
+		RedisMode:            redisMode,
+		StickyCount:          sessCount,
+		RescueToday:          server.RescueToday,
 		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
 		ReleaseRestriction: func() map[string]string {
 			if gw == nil {
@@ -837,6 +853,15 @@ func main() {
 	// 认证债务审计：5 分钟一次，状态变化才打日志/推送。重登、封禁、RT 失效倒计时
 	// 都从这里出，不再要求运维盯面板。
 	go authAudit(ctx, p, mon)
+	// 官方客户端占用冻结（pool.official_hold）：默认关闭；打开后仅做一次启动
+	// 对账，运行期冻结态在内存中由面板 API 维护，无磁盘轮询。
+	initOfficialHold(cfg, p)
+	// 官方客户端登录自动检测（pool.desktop_detect）：进程在线 + 认证 uid 命中池内
+	// 账号才冻结该号（纯内存态）；进程退出/切号自动恢复。进程门控 + mtime 缓存，
+	// 认证文件未变不读内容，常态近零磁盘 I/O。
+	startDesktopHoldDetect(ctx, cfg, p)
+	// 新账号入池占用冷静期重检：到期复查（仍被占用则续期，否则解除）。
+	startAddHoldRecheck(ctx, addedHold, 30*time.Second)
 	if cfg.Alerting.Enabled {
 		go mon.Run(ctx)
 		// 排程轮次结果汇总的推送出口（告警 webhook 同一条管道；未启用则只落面板日志）。
@@ -1371,6 +1396,13 @@ func restartRequiredFields(current, next *Config) []string {
 	// 这两项只在装配期读取（session.New / NewHandler），热更新不会生效，必须提示重启。
 	changed("session_sticky.history_depth", current.SessionSticky.HistoryDepth, next.SessionSticky.HistoryDepth)
 	changed("session_sticky.max_messages", current.SessionSticky.MaxMessages, next.SessionSticky.MaxMessages)
+	// 官方客户端占用冻结：四项都只在启动装配期注入扫描器（goroutine / ticker /
+	// 认证路径 / 进程匹配），面板改完必须重启。不列进来会显示「已保存并立即生效」
+	// 但实际仍在按旧开关/旧周期跑，属于静默失效。
+	changed("pool.desktop_detect.enabled", current.Pool.DesktopDetect.Enabled, next.Pool.DesktopDetect.Enabled)
+	changed("pool.desktop_detect.interval_seconds", current.Pool.DesktopDetect.IntervalSeconds, next.Pool.DesktopDetect.IntervalSeconds)
+	changed("pool.desktop_detect.auth_file", current.Pool.DesktopDetect.AuthFile, next.Pool.DesktopDetect.AuthFile)
+	changed("pool.desktop_detect.proc_match", current.Pool.DesktopDetect.ProcMatch, next.Pool.DesktopDetect.ProcMatch)
 	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。
