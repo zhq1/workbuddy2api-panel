@@ -100,6 +100,24 @@ func main() {
 	}
 	cfgPath := flag.String("config", "config.json", "配置文件路径（默认当前目录 config.json；不存在时自动生成推荐配置）")
 	flag.Parse()
+
+	// 双击 exe（macOS Finder / Windows 资源管理器）时 cwd 常被系统设为 home，
+	// 导致读错 config.json、用错 api_key。未显式 -config 且 cwd 无配置时，
+	// 自动切到二进制目录，让 config/auths/data 全部随二进制走（start.command 不再必需）。
+	cfgExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			cfgExplicit = true
+		}
+	})
+	if switched, err := maybeChdirToBinaryDir(binaryDir(), cfgExplicit); err != nil {
+		log.Printf("[config] 自动切换二进制目录失败（沿用当前目录）：%v", err)
+	} else if switched {
+		if wd, e := os.Getwd(); e == nil {
+			log.Printf("[config] 当前目录无 config.json，已自动切到二进制目录：%s", wd)
+		}
+	}
+
 	// 实际生效的配置路径。必须在 flag.Parse() **之后**取值：flag.String 返回的指针
 	// 在 Parse 时才写入命令行值，此前取到的是默认值拷贝，-config 自定义路径时横幅
 	// 会报一份根本没读的文件。下面退回「默认+env」时清空，同理（issue #155）。
