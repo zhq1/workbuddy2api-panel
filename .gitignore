@@ -25,9 +25,10 @@ __pycache__/
 # Backups (contains auth tokens)
 backups/
 
-# IDE
+# IDE / macOS
 .idea/
 .vscode/
+.DS_Store
 LOOP.md
 PLAN.md
 SPEC.md
