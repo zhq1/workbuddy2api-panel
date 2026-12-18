@@ -181,7 +181,23 @@ type Status struct {
 	// 签到 / 活跃上报 / 保活 / 余额刷新四类保号任务。与 disabled 正交——disabled 是
 	// 「授权/session 终态，需人工 revive」，paused 是「运维临时让位」（多号轮换场景），
 	// 账号本身健康，只是暂不接流量。（吸收上游 fd835df）
-	Paused          bool      `json:"paused,omitempty"`
+	Paused bool `json:"paused,omitempty"`
+	// OfficialHeld 官方客户端占用冻结：该 uid 被检测为正在 WorkBuddy 官方客户端
+	// 登录使用时置位。与 paused/disabled 正交且更强——冻结期间退出选号候选
+	// （healthy 判否）、并跳过签到/保活/余额刷新/活跃/旅行/成长/配额扫描**全部**
+	// 上游自动任务，避免同一账号被网关与官方客户端多点激活而遭上游强制退出。
+	// 由标记文件扫描器单一控制（见 officialhold.go）；标记消失即自动解除。
+	// 在途 chat 会话不打断（用户已发起的请求照常完成）。
+	OfficialHeld bool `json:"official_held,omitempty"`
+	// HoldUntil 占用冻结的到期时刻（零 = 无到期，人工标记永久冻结；非零 = 添加账户
+	// 时探测到「最近 N 分钟内登录过官方客户端」而设的冷静期，到期重检）。
+	// HoldReason 冻结原因（"manual" / "desktop_online" / "recent_login"），供面板展示。
+	HoldUntil  time.Time `json:"hold_until,omitempty"`
+	HoldReason string    `json:"hold_reason,omitempty"`
+	// DesktopHeld 官方客户端登录自动检测冻结：仅当本机 WorkBuddy 客户端进程在跑、
+	// 且其认证文件的 uid 命中本号时置位，与 officialHeld 正交、效果叠加。
+	// 纯内存态（不持久化）：进程退出或切号后由扫描器自动清除，重启后重新检测。
+	DesktopHeld     bool      `json:"desktop_held,omitempty"`
 	Group           string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
 	Remark          string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
 	SuccessCount    int64     `json:"success_count,omitempty"`
@@ -321,6 +337,18 @@ type entry struct {
 	// 但保号任务遍历只按 Disabled 过滤，故 paused 号天然继续参与签到 / 活跃上报 /
 	// 保活 / 余额刷新。持久化（state.json），跨重启不丢。
 	paused bool
+	// officialHeld 官方客户端占用冻结：比 paused 更强——除退出选号外，还跳过
+	// 全部上游自动任务。由标记文件扫描器经 SetOfficialHeld 单一控制，标记消失
+	// 即自动解除。不写 reason、不清冷却/熔断（账号本身健康，只是临时让位）。
+	officialHeld bool
+	// holdUntil / holdReason officialHeld 的到期时刻与原因（见 Status.HoldUntil）。
+	// 仅 holdUntil 非零时由重检器在到期后复查；人工标记为零值，永久冻结直到人工解除。
+	holdUntil  time.Time
+	holdReason string
+	// desktopHeld 官方客户端登录自动检测冻结（desktophold.go）：本机客户端进程在线
+	// 且认证 uid 命中本号时置位，进程退出/切号即由扫描器清除。纯内存、不落盘，
+	// 与 officialHeld 正交（任一为真即冻结）。不写 reason、不碰冷却/熔断。
+	desktopHeld bool
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group string
@@ -496,7 +524,7 @@ func (e *entry) windowTokens(model string, window time.Duration, now time.Time) 
 // 连败降权与冷却/熔断同入本判定（取更长者不叠加：三个截止是并列的或门，
 // 只要任一未到期即不可选，天然「并存取更远者」——不需要显式比较长短）。
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled || e.paused {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -517,7 +545,7 @@ func (e *entry) healthy(now time.Time) bool {
 // healthyForModel 与 ServableNow 共用本谓词，保证 chat 选号与探活口径一致。
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
-	if e.disabled || e.paused || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
 		return false
 	}
 	for _, mc := range e.modelCooldowns {
@@ -649,13 +677,16 @@ func (e *entry) fallbackKind(now time.Time) string {
 
 // stateAccount 单个账号的持久化状态（JSON tag 全小写下划线，向后兼容：缺字段零值）。
 type stateAccount struct {
-	Credits          int64   `json:"credits"`
-	CreditsRemainder float64 `json:"credits_remainder,omitempty"`
-	CreditsTotal     int64   `json:"credits_total,omitempty"`
-	Disabled         bool    `json:"disabled"`
-	Paused           bool    `json:"paused,omitempty"`
-	Group            string  `json:"group,omitempty"`
-	Remark           string  `json:"remark,omitempty"`
+	Credits          int64     `json:"credits"`
+	CreditsRemainder float64   `json:"credits_remainder,omitempty"`
+	CreditsTotal     int64     `json:"credits_total,omitempty"`
+	Disabled         bool      `json:"disabled"`
+	Paused           bool      `json:"paused,omitempty"`
+	OfficialHeld     bool      `json:"official_held,omitempty"`
+	HoldUntil        time.Time `json:"hold_until,omitempty"`
+	HoldReason       string    `json:"hold_reason,omitempty"`
+	Group            string    `json:"group,omitempty"`
+	Remark           string    `json:"remark,omitempty"`
 	// ModelRules 该账号挂的模型规则 id（持久化；规则本体在 stateFile.ModelRules）。
 	ModelRules   []string  `json:"model_rules,omitempty"`
 	Reason       string    `json:"reason,omitempty"`

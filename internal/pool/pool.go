@@ -17,6 +17,12 @@ import (
 type Pool struct {
 	mu    sync.RWMutex
 	byUID map[string]*entry
+	// holdReady 冻结判定就绪门。false = 官方客户端检测尚未完成首轮（典型：进程刚
+	// 重启，desktopHeld 内存态清零），此时**所有**会触达上游的主动操作必须停手，
+	// 否则会出现「客户端在用 + 网关保活/签到」双续期，正是历史上强退的结构。
+	// 默认 true：独立使用 Pool 的库/测试不依赖启动检测；服务器装配时由 main
+	// 显式置 false，检测首轮成功后置 true（失败则持续保持 false，fail-safe）。
+	holdReady atomic.Bool
 	// rules 模型规则表（id → 规则）。面板「模型规则」页维护，随 state.json 落盘。
 	rules map[string]ModelRule
 	// parked 被账号目录热重载移出池的条目（uid → 原条目，见 ParkMany）。文件回来时原样复活，
@@ -185,6 +191,7 @@ func New(stateFp string) *Pool {
 		strategy:            StrategyWeighted,
 		scheduling:          map[string]scheduleCursor{},
 	}
+	p.holdReady.Store(true)
 	if stateFp != "" {
 		p.load()
 		p.startFlusher()

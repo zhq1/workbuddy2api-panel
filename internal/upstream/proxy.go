@@ -1,10 +1,16 @@
 package upstream
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 )
+
+// ErrAccountHeld 冻结号被拒绝出站。必须是普通 error 而非 *upstream.Error：
+// 这样调用方不会把它当上游业务错误写入冷却/连败计数（冻结是本地决定，上游没看到请求）。
+// 用 errors.Is 判定，便于各层包装后仍能识别。
+var ErrAccountHeld = errors.New("account held: upstream dispatch blocked")
 
 // officialConnectionValue 给出该 path 上官方客户端实际发送的 Connection 值。
 //
@@ -43,6 +49,13 @@ func applyConnectionHeader(req *http.Request) {
 // 头名拼写在这里统一纠正（headcase.go），Connection 在这里补发（官方必发，
 // Go 默认不发）。所有 13 个出站点都收敛到本函数，挂一次即覆盖全部出站。
 func (c *Client) do(req *http.Request, a *auth.Auth, chat bool) (*http.Response, error) {
+	// 冻结守卫必须在**任何**网络 I/O 之前：节拍等待、头规范化、连接池选择都不做。
+	// 这是「被占用号零上游请求」的最后一道收口——即使某个业务入口忘了判 held，
+	// 请求也到不了上游，不会产生客户端/网关双续期。
+	// a == nil 的公共请求（无账号身份的目录/探测）不参与冻结判定。
+	if a != nil && c.AllowDispatch != nil && !c.AllowDispatch(a.UID) {
+		return nil, ErrAccountHeld
+	}
 	// 账号级出站节拍：所有账号感知出站都收敛到本函数，挂这里即全覆盖。
 	// a == nil 的公共请求（无账号身份的目录/探测）不节流。
 	if a != nil && c.BeforeDispatch != nil {

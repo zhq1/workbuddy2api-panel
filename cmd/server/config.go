@@ -702,6 +702,35 @@ type Config struct {
 		QuotaScanModels []string `json:"quota_scan_models"`
 		// QuotaScanMaxFails 连续失败几次推到下一周期（不再短退避）。
 		QuotaScanMaxFails int `json:"quota_scan_max_fails"`
+
+		// OfficialHold 官方客户端占用冻结（默认关闭）。
+		// Enabled=false（缺省）时不做任何对账、不冻结任何账号——零回归。
+		// 打开后：运行期冻结态以内存为权威，由面板 API 设置/解除；状态变化
+		// 只经 pool 既有 dirty 防抖落盘，不按周期读磁盘。
+		// Dir 仅供「启动一次对账」与面板按需扫描接口使用（兼容外部 touch/rm
+		// 标记文件的工作流）；空 = <state_file 同级>/official_hold。
+		OfficialHold struct {
+			Enabled bool   `json:"enabled"`
+			Dir     string `json:"dir"`
+		} `json:"official_hold"`
+		// DesktopDetect 官方客户端登录自动检测：进程在线且认证 uid 命中池内账号时
+		// 自动冻结该号（纯内存）。默认启用；关闭后退回纯手动标记模式。
+		DesktopDetect struct {
+			// Enabled 自动检测总开关，默认 true。
+			Enabled bool `json:"enabled"`
+			// IntervalSeconds 检测周期（秒）；<=0 回落 20。每轮仅 pgrep + stat，
+			// 认证文件 mtime 未变不读内容，常态近零磁盘 I/O。
+			IntervalSeconds int `json:"interval_seconds"`
+			// AuthFile WorkBuddy 客户端认证文件路径；非空时覆盖所有平台默认候选。
+			// 留空按平台自动探测：macOS 新版 ~/.workbuddy/auth 与经典
+			// ~/Library/Application Support/CodeBuddyExtension/...；Windows
+			// %LOCALAPPDATA%/%APPDATA%/CodeBuddyExtension/...；Linux
+			// $XDG_CONFIG_HOME(或 ~/.config)/CodeBuddyExtension/...。
+			AuthFile string `json:"auth_file"`
+			// ProcMatch 进程匹配覆盖；Unix = pgrep -f 的 ERE 模式，Windows = 映像名。
+			// 留空用内置三端默认值。
+			ProcMatch string `json:"proc_match"`
+		} `json:"desktop_detect"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -1091,6 +1120,15 @@ func Default() *Config {
 	c.Pool.QuotaScanIntervalMinutes = 360
 	c.Pool.QuotaScanBatch = 4
 	c.Pool.QuotaScanMaxFails = 3
+	// 官方客户端占用冻结默认开启：功能本身不产生任何自动任务或磁盘轮询，
+	// 仅在账户池暴露「标记/解除」操作；未标记时不冻结任何账号（零行为变化）。
+	c.Pool.OfficialHold.Enabled = true
+	c.Pool.OfficialHold.Dir = ""
+	// 客户端登录自动检测默认启用：进程在线 + 认证 uid 命中才冻结，纯内存、无磁盘写。
+	c.Pool.DesktopDetect.Enabled = true
+	c.Pool.DesktopDetect.IntervalSeconds = 20
+	c.Pool.DesktopDetect.AuthFile = ""
+	c.Pool.DesktopDetect.ProcMatch = ""
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
@@ -1571,6 +1609,10 @@ func trimRedactList(in []string) []string {
 
 func (c *Config) normalize() error {
 	var err error
+	// 客户端登录自动检测周期：<=0 回落 20 秒，上限 5 分钟（避免误配成忙循环或形同虚设）。
+	if c.Pool.DesktopDetect.IntervalSeconds <= 0 || c.Pool.DesktopDetect.IntervalSeconds > 300 {
+		c.Pool.DesktopDetect.IntervalSeconds = 20
+	}
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()
 	}

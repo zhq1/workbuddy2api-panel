@@ -434,6 +434,11 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .box > header .note { color: var(--ink-3); font-size: 12px; }
 .box > header select, .box > header input { width: auto; }
 .box .pad { padding: 18px; }
+/* 官方客户端占用冻结：安全关键项，用警告色边框与底色高亮，避免日后误关。 */
+.box.cfg-critical { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); box-shadow: 0 0 0 1px var(--warn-soft), var(--shadow); }
+.box.cfg-critical > header { background: var(--warn-soft); }
+.cfg-alert { border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line)); border-radius: 6px; background: var(--warn-soft); color: var(--ink-2); padding: 10px 12px; font-size: 12px; line-height: 1.55; margin-bottom: 12px; }
+.cfg-alert b { color: var(--warn); }
 
 /* 客户端接入页：片段用等宽预格式块，横向滚动不折行（折行会让 JSON 看着像坏了）。 */
 .ac-pre {
@@ -458,6 +463,9 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .acc .mark i { display: block; width: 3px; height: 100%; min-height: 38px; background: var(--ok); }
 .acc tbody tr.cool .mark i { background: var(--warn); }
 .acc tbody tr.off .mark i { background: var(--bad); }
+/* 官方客户端占用：整行黄底 + 左侧警示点，和普通「暂停选号」区分开。 */
+.acc tbody tr.held td { background: var(--warn-soft); }
+.acc tbody tr.held .mark i { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 .acc.md .mark { display: none; }
 .acc .c-acts { width: 1px; white-space: nowrap; }
 /* 账号池多选列与选择条：只限账号池这张表——table.acc 还被模型规则 / 模型限制 / 代理表复用。
@@ -524,6 +532,7 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 }
 .tag.ok { background: var(--ok-soft); color: var(--ok); }
 .tag.warn { background: var(--warn-soft); color: var(--warn); }
+.xs.warn { background: var(--warn-soft); color: var(--warn); }
 .tag.bad { background: var(--bad-soft); color: var(--bad); }
 .tag.mute { background: var(--surface-2); color: var(--ink-3); border: 1px solid var(--line); }
 .md-avail { flex: none; padding: 0 6px; font-size: 10.5px; line-height: 16px; }
@@ -539,8 +548,8 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .acts { display: flex; gap: 5px; justify-content: flex-end; white-space: nowrap; }
 .acts button { padding: 3.5px 8px; font-size: 12px; white-space: nowrap; flex: none; }
 td.acts { display: table-cell; vertical-align: middle; text-align: right; }
-.acts-inner { display: grid; grid-template-columns: repeat(3, 54px) 68px repeat(3, 54px); gap: 5px; justify-content: end; align-items: center; }
-.acts-inner.with-probe { grid-template-columns: repeat(4, 54px) 68px repeat(3, 54px); }
+.acts-inner { display: grid; grid-template-columns: repeat(3, 54px) 68px repeat(4, 54px); gap: 5px; justify-content: end; align-items: center; }
+.acts-inner.with-probe { grid-template-columns: repeat(4, 54px) 68px repeat(4, 54px); }
 .acts-inner button { width: 100%; height: 26px; box-sizing: border-box; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; }
 
 .empty { padding: 40px 20px; text-align: center; color: var(--ink-3); }
@@ -1555,6 +1564,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <div class="hpill good"><span class="dot"></span><span class="k">可用</span><b id="sHealthy">-</b></div>
             <div class="hpill warn"><span class="dot"></span><span class="k">冷却</span><b id="sCooling">-</b></div>
             <div class="hpill mute"><span class="dot"></span><span class="k">暂停</span><b id="sPaused">-</b></div>
+            <div class="hpill warn"><span class="dot"></span><span class="k" title="被 WorkBuddy 官方客户端占用，网关已冻结该号全部操作">占用</span><b id="sOfficialHeld">-</b></div>
             <div class="hpill bad"><span class="dot"></span><span class="k">禁用</span><b id="sDisabled">-</b></div>
           </div>
         </div>
@@ -1644,6 +1654,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       <div class="box">
         <header>
           <h3>账号池</h3>
+          <span class="tag warn" id="accOfficialHoldState" title="官方客户端占用冻结状态">官方占用冻结：检测中…</span>
           <span class="vtabs" id="accRealmTabs">
             <button type="button" data-realm="all" class="on">全部<span class="cnt" id="accCntAll">0</span></button>
             <button type="button" data-realm="cn">国内版<span class="cnt" id="accCntCn">0</span></button>
@@ -2485,6 +2496,35 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             </div>
             <div class="switch"><span class="lb">快过期积分优先</span>
               <input type="checkbox" name="prefer_expiring"></div>
+          </div>
+        </div>
+
+        <div class="box cfg-critical">
+          <header><h3>官方客户端占用冻结</h3><span class="note">默认开启 · 改动需重启生效</span></header>
+          <div class="pad">
+            <div class="cfg-alert">
+              <b>务必保持开启。</b>同一账号被官方客户端与网关同时驱动，会被上游识别为「单账号多点激活」，可能导致强制退出或禁言。
+              开启后：本机官方客户端在线且其认证 uid 命中账户池某号时，网关<b>自动冻结该号全部操作</b>
+              （选号、余额、保号、签到、活跃、旅行、成长、配额扫描、探针、任务、token 刷新）；<b>已发出的 SSE 流不强杀，后续请求一律拒发</b>。首轮检测失败时全池暂停，直到检测成功。
+              客户端退出或切换账号后自动恢复。自动检测冻结态<b>纯内存、不写磁盘</b>，人工无法解除自动冻结——须退出官方客户端。
+              新账号入池还会做一次占用预检：正挂着立即冻结；最近 30 分钟内登录过客户端则先冻结 30 分钟，到期复查（仍占用则续期，否则解除），
+              冷静期到期时刻写入 state.json 防重启丢失。冻结号的签到/余额/任务/探活按钮在页面上也禁用，避免白点。
+              账户池里「标记占用」是独立的人工冻结，用于其他需要停手的场景。
+            </div>
+            <div class="switch"><span class="lb">自动检测官方客户端登录并冻结该号</span>
+              <input type="checkbox" name="desktop_detect_enabled">
+              <span class="hint"><b>改动后重启生效</b></span></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">检测周期（秒）</span>
+                <input name="desktop_detect_interval_seconds" type="number" min="1" max="300" placeholder="20">
+                <span class="hint">合法 1~300，默认 20。每轮只做进程探测 + 认证文件 stat；文件 mtime 未变不读内容，常态近零 I/O、零磁盘写。</span></label>
+              <label class="fld"><span class="lb">认证文件路径覆盖</span>
+                <input name="desktop_detect_auth_file" placeholder="留空 = 三端自动探测">
+                <span class="hint">留空自动探测：<code>~/.workbuddy/auth/workbuddy-desktop.info</code>（三端新版）、macOS <code>~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/</code>、Windows <code>%LOCALAPPDATA%</code> 与 <code>%APPDATA%</code> 下 <code>CodeBuddyExtension/Data/Public/auth/</code>、Linux <code>$XDG_CONFIG_HOME</code>（回落 <code>~/.config</code>）下同名目录。多文件按修改时间取最新的有效 uid；留空即恢复自动探测。</span></label>
+            </div>
+            <label class="fld"><span class="lb">进程匹配覆盖</span>
+              <input name="desktop_detect_proc_match" placeholder="留空 = Unix pgrep 模式 / Windows WorkBuddy.exe">
+              <span class="hint">留空用内置值：Unix 用 <code>pgrep -f</code> 匹配新版 <code>~/.workbuddy/app</code> 或经典 <code>CodeBuddyExtension</code>；Windows 用 <code>tasklist</code> 查 <code>WorkBuddy.exe</code>。官方客户端改名时在此填 Unix ERE 模式或 Windows 映像名；清空恢复默认。进程未运行则直接全解冻，不读认证文件。</span></label>
           </div>
         </div>
 

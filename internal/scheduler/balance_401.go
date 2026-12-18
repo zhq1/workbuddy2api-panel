@@ -24,6 +24,11 @@ import (
 )
 
 func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr error) {
+	// 冻结后连 refresh 求证都不能发：refresh 会换 RT，是凭据冲突的高危动作。
+	// 在途余额请求返回后才被冻结的场景也必须停在这里。
+	if !s.canTouch(uid) {
+		return
+	}
 	var ue *upstream.Error
 	if !errors.As(probeErr, &ue) || ue.Status != http.StatusUnauthorized {
 		return

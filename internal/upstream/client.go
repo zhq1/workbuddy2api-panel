@@ -1030,6 +1030,13 @@ type Client struct {
 	// 账号感知出站点。
 	BeforeDispatch func(ctx context.Context, uid string) time.Duration
 
+	// AllowDispatch 冻结守卫：真正发出请求前按账号 uid 裁决。返回 false 时 do()
+	// 直接拒绝，**不产生任何上游请求**（含 chat / 探针 / token 刷新 / 任务 / 活动）。
+	// main 注入 pool.Pool.CanTouch：冻结判定未就绪或被官方客户端占用的号一律不发。
+	// nil = 不检查（库调用方/测试默认行为不变）。
+	// 与 BeforeDispatch 同挂 do()，一次覆盖全部账号感知出站点。
+	AllowDispatch func(uid string) bool
+
 	// TLSFingerprint 出站 ClientHello 指纹档位："node"（默认，复刻官方
 	// Node/OpenSSL 形态）或 "go"（crypto/tls 原生，排障/回滚用）。
 	// 空值等价 "node"。用 SetTLSFingerprint 改，别直接赋值——直接赋值不会

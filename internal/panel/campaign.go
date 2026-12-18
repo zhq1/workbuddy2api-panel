@@ -154,8 +154,8 @@ func (p *Panel) campaignStatus(w http.ResponseWriter, r *http.Request) {
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 	for i, st := range accts {
-		if st.Disabled {
-			continue
+		if st.Disabled || !p.canTouch(st.UID) {
+			continue // 官方客户端占用：活动查询/领取不发上游
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
@@ -304,7 +304,7 @@ func (p *Panel) campaignClaim(w http.ResponseWriter, r *http.Request) {
 	var rows []result
 	wrote := false // 本轮已对上游发过写调用：下一个号要先等一段间隔
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || (len(want) > 0 && !want[st.UID]) {
+		if st.Disabled || !p.canTouch(st.UID) || (len(want) > 0 && !want[st.UID]) {
 			continue
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)

@@ -55,8 +55,11 @@ func (s *Scheduler) runTravel(ctx context.Context, spread bool) {
 	plan := s.spreadPlan(taskTravel, spread, cst.Now())
 	first := true
 	for _, st := range plan.order(s.cfg.Pool.List()) {
-		if st.Disabled {
-			continue
+		if !s.canTouch(st.UID) {
+			continue // 冻结判定未就绪 / 官方客户端占用：旅行巡检停手
+		}
+		if st.Disabled || st.OfficialHeld || st.DesktopHeld {
+			continue // 禁用 / 官方客户端占用均不跑旅行
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.RefreshTokenValue() == "" {
@@ -86,7 +89,7 @@ func (s *Scheduler) runTravel(ctx context.Context, spread bool) {
 // 调度器做到每号独立随机时点，再叠加固定节拍等于把指纹加回去。
 func (s *Scheduler) RunTravelNowFor(uid string) bool {
 	st, ok := s.cfg.Pool.Status(uid)
-	if !ok || st.Disabled {
+	if !ok || !s.canTouch(uid) || st.Disabled || st.OfficialHeld || st.DesktopHeld {
 		return false
 	}
 	a := s.cfg.Pool.AuthByUID(uid)

@@ -34,6 +34,10 @@ import (
 // 这也与 CN 的 fail-open 形成对比——CN 的 fail-open 是因为「活动确实常开、盲签
 // 幂等无害」，前提不同，故策略不同。
 func (s *Scheduler) checkinGlobal(a *auth.Auth) {
+	// 冻结判定未就绪/该号被官方客户端占用：状态查询与签到都不发。
+	if !s.canTouch(a.UID) {
+		return
+	}
 	// 企业版无签到体系：上游对 daily-checkin 直接 400 10001「企业账号不支持该操作」。
 	// 与 CN 分支同一个门控（SupportsPersonalEndpoints）。
 	if !a.SupportsPersonalEndpoints() {

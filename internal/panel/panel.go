@@ -50,10 +50,15 @@ type Config struct {
 	// AutoTasksEnabled 与成长任务开关共用热配置；nil 时只允许手动启动后台任务。
 	AutoTasksEnabled func() bool
 	AuthDir          string // OAuth 登录完成后凭证落盘目录
-	APIKey           string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode        string // "upstash" / "noop"，仅观测透出
-	Version          string // 面板版本号（展示用）
-	Updater          *updater.Manager
+	// 官方客户端占用冻结：运行期状态在 pool 内存中，面板 API 直接读写；
+	// Dir 仅供按需对账磁盘标记文件（兼容外部脚本 touch/rm），不参与轮询。
+	OfficialHoldDir      string
+	OfficialHoldEnabled  bool
+	DesktopDetectEnabled bool   // 客户端登录自动检测是否启用（前端区分冻结来源）
+	APIKey               string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode            string // "upstash" / "noop"，仅观测透出
+	Version              string // 面板版本号（展示用）
+	Updater              *updater.Manager
 
 	// PollIntervalSec 前端自动刷新间隔（秒）。0 = 用前端缺省值。
 	// 面板每轮刷新会重建若干表格并打一批接口；账号多、或只是开着面板当监控用
@@ -117,6 +122,13 @@ type Config struct {
 	// 判定，两处各建一个就会出现「页面说还能跑、请求已经被拦」。
 	// nil = 未启用（四个 model_limits 端点统一返回 503）。
 	ModelLimits *ratelimit.Tracker
+
+	// OnAccountAdded 新账号入池后回调（OAuth 登录 / cockpit 导入 / 目录热重载新增）。
+	// 由 main 注入：检测该 uid 是否被本机 WorkBuddy 官方客户端占用或最近登录过，
+	// 命中则冻结该号。返回 (held, reason, until) 供接口提示；nil 时跳过检测。
+	// 放在 pool.Add 之后是保证 uid 已在池中、SetHoldUntil 能命中；任何检测失败
+	// 由实现方 fail-safe（不冻结），不阻断账号入池。
+	OnAccountAdded func(uid string) (held bool, reason string, until time.Time)
 }
 
 // Panel 管理面板 handler。挂载方式：外层 mux Handle("/panel/", panel)，
@@ -356,6 +368,10 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.accountDisable)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/pause", p.accountPause)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/resume", p.accountResume)
+	// 官方客户端占用冻结：纯内存状态读写 + 按需磁盘对账（无轮询）。
+	p.mux.HandleFunc("GET /panel/api/official_hold", p.officialHoldList)
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/official_hold", p.accountOfficialHold)
+	p.mux.HandleFunc("POST /panel/api/official_hold/scan", p.officialHoldScan)
 	p.mux.HandleFunc("POST /panel/api/restriction/release", p.restrictionRelease)
 	// 账号分组标签（issue #159）：纯管理维度，落 state.json，供面板按组筛选与组内批量。
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/group", p.accountGroup)
@@ -469,24 +485,36 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	// 用 WithPaused 而不是 CountsDetailed：后者把暂停号并进 disabled（/status 的「不可用」
 	// 口径），而面板概况卡片要分开展示（吸收上游 PR #130，issue #125）。
 	total, healthy, cooling, disabled, paused, inFlightFull := p.cfg.Pool.CountsDetailedWithPaused()
+	// 官方客户端占用冻结单独计数：与 paused/disabled 并列展示，运维据此确认
+	// 「有多少号因官方客户端在用而被网关停手」。
+	officialHeld := len(p.cfg.Pool.OfficialHeldUIDs())
+	// 客户端登录自动检测冻结单独计数：与手动标记分开展示，便于区分「人工标记」与
+	// 「客户端在线自动冻结」两种来源；HeldUIDs 是两者并集去重。
+	desktopHeld := len(p.cfg.Pool.DesktopHeldUIDs())
+	allHeld := len(p.cfg.Pool.HeldUIDs())
 	sticky := 0
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":           p.cfg.Version,
-		"poll_interval_sec": p.cfg.PollIntervalSec,
-		"update":            p.updateSnapshot(),
-		"uptime_sec":        int(time.Since(p.started).Seconds()),
-		"auth_required":     p.apiKey() != "",
-		"redis_mode":        p.cfg.RedisMode,
-		"sticky_sessions":   sticky,
-		"total":             total,
-		"healthy":           healthy,
-		"cooling":           cooling,
-		"disabled":          disabled,
-		"paused":            paused,
-		"in_flight_full":    inFlightFull,
+		"version":                p.cfg.Version,
+		"poll_interval_sec":      p.cfg.PollIntervalSec,
+		"update":                 p.updateSnapshot(),
+		"uptime_sec":             int(time.Since(p.started).Seconds()),
+		"auth_required":          p.apiKey() != "",
+		"redis_mode":             p.cfg.RedisMode,
+		"sticky_sessions":        sticky,
+		"total":                  total,
+		"healthy":                healthy,
+		"cooling":                cooling,
+		"disabled":               disabled,
+		"paused":                 paused,
+		"official_held":          officialHeld,
+		"desktop_held":           desktopHeld,
+		"held_total":             allHeld,
+		"official_hold_enabled":  p.cfg.OfficialHoldEnabled,
+		"desktop_detect_enabled": p.cfg.DesktopDetectEnabled,
+		"in_flight_full":         inFlightFull,
 		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（限流的模型若配了等价模型）。
 		"model_fallback": p.modelFallbackSnapshot(),
 		"accounts":       p.cfg.Pool.List(),
@@ -1333,6 +1361,10 @@ func (p *Panel) accountRemark(w http.ResponseWriter, r *http.Request) {
 // （每日 25 积分 + 3/7/14 天累计里程碑），不再按 realm 跳过。
 func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
+	if !p.canTouch(uid) {
+		writeErr(w, http.StatusLocked, heldMessage)
+		return
+	}
 	a := p.cfg.Pool.AuthByUID(uid)
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
@@ -1416,6 +1448,10 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 // accountBalance 单号余额刷新：更新余额与到期快照，不触碰冷却状态。
 func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
+	if !p.canTouch(uid) {
+		writeErr(w, http.StatusLocked, heldMessage)
+		return
+	}
 	a := p.cfg.Pool.AuthByUID(uid)
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
@@ -1537,11 +1573,16 @@ func (p *Panel) travelAll(w http.ResponseWriter, r *http.Request) {
 // 与 checkin 同构——同步返回，外部调度器据此知道这一号本轮有没有动。门控在
 // Scheduler.RunTravelNowFor 里（禁用/暂停/无 refresh token/global/企业一律跳过）。
 func (p *Panel) accountTravel(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	// 冻结优先于 scheduler 可用性：被占用的号无论装配是否完整都必须先拒绝。
+	if !p.canTouch(uid) {
+		writeErr(w, http.StatusLocked, heldMessage)
+		return
+	}
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler not available")
 		return
 	}
-	uid := r.PathValue("uid")
 	if p.cfg.Pool.AuthByUID(uid) == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
@@ -1628,7 +1669,7 @@ func (p *Panel) syncNicknames() {
 	}
 	var jobs []job
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled {
+		if st.Disabled || !p.canTouch(st.UID) {
 			continue
 		}
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil && a.AccessTokenValue() != "" {
@@ -1829,6 +1870,11 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 			defer func() { <-sem }()
 
 			it := row{UID: s.UID, Nickname: s.Nickname, Realm: s.Realm}
+			if !p.canTouch(s.UID) {
+				it.Error = "官方客户端占用，上游查询已暂停"
+				out[i] = it
+				return
+			}
 			a := p.cfg.Pool.AuthByUID(s.UID)
 			if a == nil {
 				it.Error = "account not loaded"
@@ -1983,6 +2029,10 @@ func (p *Panel) modelFallbackSnapshot() map[string]string {
 // 探活就把号放回池子，等于变相 revive。
 func (p *Panel) accountProbeBan(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
+	if !p.canTouch(uid) {
+		writeErr(w, http.StatusLocked, heldMessage)
+		return
+	}
 	st, ok := p.cfg.Pool.Status(uid)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "account not found")

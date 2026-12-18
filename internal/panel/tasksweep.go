@@ -23,8 +23,8 @@ func (p *Panel) RunTaskSweepNow() (int, string) {
 	}
 	var swept, busy, accepted, claimed, failed int
 	for _, st := range p.cfg.Pool.List() {
-		if st.Disabled || st.Realm == "global" {
-			continue
+		if st.Disabled || st.Realm == "global" || !p.canTouch(st.UID) {
+			continue // 官方客户端占用/冻结判定未就绪：补领清扫不发上游
 		}
 		a := p.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || !a.SupportsPersonalGrowth() {

@@ -18,8 +18,11 @@ import (
 // 由签到排程（RunCheckinNow）末尾调用；也可面板手动触发。
 func (s *Scheduler) RunStreakBonusNow() {
 	for _, st := range s.cfg.Pool.List() {
-		if st.Disabled {
-			continue
+		if !s.canTouch(st.UID) {
+			continue // 冻结判定未就绪 / 官方客户端占用：连登兑换抽奖一律停手
+		}
+		if st.Disabled || st.OfficialHeld || st.DesktopHeld {
+			continue // 禁用 / 官方客户端占用均不跑连登兑换抽奖
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.AccessTokenValue() == "" {

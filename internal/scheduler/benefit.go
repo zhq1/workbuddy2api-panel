@@ -21,13 +21,17 @@ import (
 // （上游 200 + 无 credit 字段），于是每个已领号每天打一行假的「🎊 新手礼包 +0c」。
 // 待领才领：无活动/已领/无额度静默，查询与领取失败 WARN（含截止，礼包也带有效期）。
 func (s *Scheduler) claimGiftQuiet(a *auth.Auth) int64 {
+	// 冻结判定未就绪/该号被官方客户端占用时，连状态查询都不发。
+	if !s.canTouch(a.UID) {
+		return 0
+	}
 	label := logfmt.Label(a.UID, a.Nickname)
 	src, err := s.cfg.Upstream.GetGiftStatus(a)
 	if err != nil {
 		// 已知没有个人礼包体系的账号（企业 / 已禁用）查询失败属预期，静默——否则每天固定
 		// 刷出几行噪声；其余号的查询失败必须 WARN（旧盲领正是在这里无痕）。国际号不在此列：
 		// 它的礼包查询在 workbuddy.ai 上是正常 200（billing 域按 realm 走 base）。
-		if st, ok := s.cfg.Pool.Status(a.UID); ok && (st.Enterprise || st.Disabled) {
+		if st, ok := s.cfg.Pool.Status(a.UID); ok && (st.Enterprise || st.Disabled || st.OfficialHeld || st.DesktopHeld) {
 			return 0
 		}
 		log.Printf("WARN: streak-bonus %s: 礼包状态查询失败: %v", label, err)

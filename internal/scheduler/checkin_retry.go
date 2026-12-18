@@ -74,6 +74,10 @@ func checkinActivityClosed(act upstream.CheckinActivity, now time.Time) bool {
 // 抽出来是为了让「排程主循环」与「延后补签」共用同一份判据——两处各写一遍必然漂移，
 // 而漂移的表现就是补签把幂等拒绝当成失败、或者把真失败当成已签。
 func (s *Scheduler) checkinOne(a *auth.Auth, uid string) (bool, error) {
+	// 按号补签也要过冻结门；补签队列过滤之外再守一层，防直接调用绕开。
+	if !s.canTouch(uid) {
+		return false, ErrAccountHeldByClient
+	}
 	label := logfmt.Label(uid, a.Nickname)
 	// 先查活动状态（只读）：本机 checkin_done 只记录我们自己发起的签到，用户从手机 /
 	// 官方客户端签过就看不到；上游 today_checked_in 才是权威事实。已签则直接记账跳过
@@ -203,7 +207,11 @@ func (s *Scheduler) checkinRetryLoop(ctx context.Context, pending []string, dela
 				continue
 			}
 			// 与主循环同一条禁用规则：禁用只关选号、不停保号，但要看开关。
-			if st, ok := s.cfg.Pool.Status(uid); ok && st.Disabled && !s.includeDisabledInTasks() {
+			// 官方客户端占用冻结是更强隔离：补签队列也必须停手（include_disabled 不覆盖）。
+			if !s.canTouch(uid) {
+				continue
+			}
+			if st, ok := s.cfg.Pool.Status(uid); ok && (st.OfficialHeld || st.DesktopHeld || (st.Disabled && !s.includeDisabledInTasks())) {
 				continue
 			}
 			if called && gap > 0 && !sleepCtx(ctx, gap+rand.N(gap)) {

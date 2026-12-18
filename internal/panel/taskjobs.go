@@ -296,8 +296,8 @@ func (p *Panel) StartNewAccountTasks(uid string) {
 		return
 	}
 	a := p.cfg.Pool.AuthByUID(uid)
-	if a == nil || a.IsGlobal() || !a.SupportsPersonalGrowth() {
-		return
+	if a == nil || a.IsGlobal() || !a.SupportsPersonalGrowth() || !p.canTouch(uid) {
+		return // 官方客户端占用/判定未就绪：新账号任务不排队
 	}
 	if _, started, err := p.StartAccountTaskJob(uid, "new_account"); err != nil {
 		log.Printf("panel: 新账号后台任务 uid=%s 启动失败: %v", uid, err)
@@ -336,7 +336,7 @@ func (p *Panel) ResumeTaskJobs() {
 			continue
 		}
 		a := p.cfg.Pool.AuthByUID(uid)
-		if a == nil || a.IsGlobal() || !a.SupportsPersonalGrowth() || accountTaskUIDDisabled(p.cfg.Pool, uid) {
+		if a == nil || a.IsGlobal() || !a.SupportsPersonalGrowth() || !p.canTouch(uid) || accountTaskUIDDisabled(p.cfg.Pool, uid) {
 			continue
 		}
 		if !p.tryLockAccount(uid) {
@@ -464,6 +464,10 @@ func (m *taskJobManager) run(uid, jobID string, a *auth.Auth) {
 		m.finish(uid, jobID, "error", "账号已删除或禁用，任务未启动")
 		return
 	}
+	if !m.panel.canTouch(uid) {
+		m.finish(uid, jobID, "error", "官方客户端占用或冻结判定未就绪，任务未启动")
+		return
+	}
 	// 等待执行期间可能重新登录过，开始时采用池中的最新凭证。
 	a = m.panel.cfg.Pool.AuthByUID(uid)
 	if a == nil || a.IsGlobal() {
@@ -492,7 +496,9 @@ func (m *taskJobManager) run(uid, jobID string, a *auth.Auth) {
 	m.panel.runAutoAllObserved(jobCtx, a, func(event autoTaskRunEvent) {
 		m.observe(uid, jobID, event)
 		current := m.panel.cfg.Pool.AuthByUID(uid)
-		if current == nil || accountTaskUIDDisabled(m.panel.cfg.Pool, uid) {
+		if !m.panel.canTouch(uid) {
+			stopReason = "官方客户端占用或冻结判定未就绪，后台任务已停止"
+		} else if current == nil || accountTaskUIDDisabled(m.panel.cfg.Pool, uid) {
 			stopReason = "账号已移除或停用，后台任务已停止"
 			cancelJob()
 		} else if current != a {

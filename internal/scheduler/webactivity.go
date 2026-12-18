@@ -71,6 +71,9 @@ func (s *Scheduler) runWebActivityLeg(ctx context.Context, a *auth.Auth) {
 	if a == nil || s.cfg.Upstream == nil {
 		return
 	}
+	if !s.canTouch(a.UID) {
+		return // 冻结判定未就绪 / 官方客户端占用：网页活跃会话不发
+	}
 	// 国内版没有这条机制（见文件头第 1 条）。
 	if !a.IsGlobal() {
 		return

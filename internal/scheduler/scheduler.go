@@ -738,6 +738,12 @@ func (s *Scheduler) runCheckin(ctx context.Context, spread bool) {
 	// 内联重试只有 2s/4s——覆盖不了分钟级沉降，之前只能等 21:00 那一轮（12 小时后）。
 	var retryUIDs []string
 	for _, st := range plan.order(s.cfg.Pool.List()) {
+		// 官方客户端占用冻结：一律跳过，include_disabled_in_tasks 也不能覆盖（那是
+		// 「禁用号照常保号」，冻结号是「官方客户端在用、网关必须完全停手」）。
+		// OfficialHeld=人工标记，DesktopHeld=客户端登录自动检测，两者任一命中即停。
+		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
+			continue
+		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
@@ -814,6 +820,9 @@ func (s *Scheduler) runActivity(ctx context.Context, spread bool) {
 	first := true
 	includeDisabled := s.includeDisabledInTasks()
 	for _, st := range plan.order(s.cfg.Pool.List()) {
+		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
+			continue // 官方客户端占用：全部自动任务停手
+		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
@@ -913,6 +922,9 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 	plan := s.spreadPlan(taskKeepalive, spread, cst.Now())
 	includeDisabled := s.includeDisabledInTasks() || force
 	for _, st := range plan.order(s.cfg.Pool.List()) {
+		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
+			continue // 官方客户端占用：保活也不能打断官方会话
+		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
@@ -1128,6 +1140,9 @@ func (s *Scheduler) runBalanceRefresh(dueOnly bool) {
 		}
 	}
 	for _, st := range s.cfg.Pool.List() {
+		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
+			continue // 官方客户端占用：余额查询也是上游请求，一并停
+		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
