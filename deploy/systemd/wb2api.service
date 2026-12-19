@@ -1,0 +1,22 @@
+[Unit]
+Description=WorkBuddy2API Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 改成实际安装路径
+WorkingDirectory=/opt/wb2api
+ExecStart=/opt/wb2api/wb2api
+Restart=on-failure
+RestartSec=3
+# 优雅关停：程序收到 SIGTERM 后排干在途请求再落盘（默认 10s）
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=append:/opt/wb2api/data/service.log
+StandardError=append:/opt/wb2api/data/service.log
+# 容器/服务器部署：显式不开浏览器（wb2api 在非 Windows 默认就不开）
+Environment=WB2A_NO_BROWSER=1
+
+[Install]
+WantedBy=multi-user.target

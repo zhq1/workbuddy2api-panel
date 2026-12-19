@@ -36,7 +36,7 @@ for arg in "$@"; do
             exit 0
             ;;
         *)
-            echo "未知参数: $arg（可用 --site=cn|intl|workbuddy、--realm=cn|global）" >&2
+            echo "未知参数: ${arg}（可用 --site=cn|intl|workbuddy、--realm=cn|global）" >&2
             exit 1
             ;;
     esac

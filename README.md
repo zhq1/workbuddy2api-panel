@@ -523,6 +523,19 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 
 成长中心连登档位（连续登录 7/14/28 天）兑换后发放积分 / 能量 / 补签卡 / **抽奖次数**，抽奖次数只能从兑换获得。网关把它挂在每日签到排程末尾自动跑闭环（见[定时任务](#定时任务)）：档位解锁当天自动兑换、有抽奖次数自动抽完，全程无需人工盯。
 
+## 🚀 多平台启动入口
+
+| 平台 | 启动 | 停止 | 说明 |
+|---|---|---|---|
+| macOS | 双击 `start.command` 或 `./wb2api` | 双击 `stop.command` | 二进制自带目录自动切换，双击 exe 也能读到项目 config。 |
+| Linux | `./start.sh` | `./stop.sh` | 无 `open`/`lsof` 也能跑（用 `ss`/`python3`）。 |
+| Linux 服务 | `deploy/systemd/wb2api.service` | `systemctl stop wb2api` | 改 `WorkingDirectory`/`ExecStart` 为实际路径后 `systemctl enable --now wb2api`。 |
+| Windows | 双击 `start.bat` 或 `start.ps1` | `stop.bat` / `stop.ps1` | 后台启动、日志写 `data\wb2api.log`；常驻服务见下方 NSSM / 任务计划。 |
+| Docker | `docker compose up -d --build` | `docker compose down` | 默认从本仓库源码构建（含本 fork 全部功能）；镜像部署见 `docker-compose.yml` 注释。 |
+
+> 首次启动若 `config.json` 不存在会自动生成随机密钥；`auths/`、`data/`、`config.json`、`wb2api` 均不进版本库。
+> 端口与密钥都从 `config.json` 读取，脚本不硬编码。
+
 ## 🪟 Windows 桌面使用（托盘 + 静默启动）
 
 发布包用 `-H=windowsgui` 构建，双击 `wb2api.exe` 不再弹出 cmd 窗口；启动后自动用默认浏览器打开控制台，系统托盘右键菜单顶部显示「积分剩余/总额」与「今日消耗积分」（与控制台顶部卡片、用量页「今天」同源），并可「打开控制台」或「退出」（退出走完整优雅停机，池状态先落盘）。桌面日志按天写到 `%APPDATA%\workbuddy2api\wb2api-YYYY-MM-DD.log`（保留最近 7 天），窗口隐藏后仍可排障。
