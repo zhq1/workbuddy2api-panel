@@ -1,14 +1,14 @@
 services:
   wb2api:
-    # 默认使用上游预编译镜像：docker compose pull && docker compose up -d --no-build。
-    # latest 跟随 main；固定版本可用 :2026.11.1.905（镜像标签不带 v）。
-    image: ghcr.io/misakano7545/workbuddy2api-panel:latest
-    # 源码构建：注释 image，取消下面 build 段的注释，
-    # 再 git pull && docker compose up -d --build；两种方式二选一。
-    # build:
-    #   context: .
-    #   args:
-    #     APP_VERSION: ${APP_VERSION:-dev}
+    # 默认从本仓库源码构建：保证本 fork 的功能（官方客户端占用冻结、凭据残留清理等）
+    # 都进镜像。首次或更新后执行 docker compose up -d --build。
+    # 如需改用预编译镜像（可能是上游版本，不含本 fork 改动），把下面 image 取消注释
+    # 并注释掉 build 段，再 docker compose pull && docker compose up -d --no-build。
+    # image: ghcr.io/misakano7545/workbuddy2api-panel:latest
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
     # 自建版本默认 dev；如需版本比较，在 .env 设置 APP_VERSION（例如 2026.11.3.820）。
     container_name: workbuddy2api
     restart: unless-stopped
