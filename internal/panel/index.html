@@ -1703,6 +1703,34 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </div>
       </div>
 
+      <!-- 凭据残留：删号时本网关已同步清理，这里兜底历史遗留 / 手工拷入的孤儿文件。
+           池内在用号只清 .bak 与导入备份条目（保留主凭证）；池外已删号全清。
+           不碰官方客户端凭据（删了会把用户踢下线）。 -->
+      <details class="box" id="residueBox">
+        <summary class="box-sum">
+          <span class="sum-chev" aria-hidden="true">▸</span>
+          <h3>凭据残留清理 <span class="hint">删除账号时已自动清理；这里兜底历史遗留 / 手工拷入的孤儿凭证文件</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="residueNote"></span>
+        </summary>
+        <div class="pad">
+          <div class="hint" style="margin-bottom:8px">
+            范围仅本网关 <code>auths/</code> 目录：主凭证、<code>.bak</code>（含明文 token）、导入备份清单条目。
+            <b>池内在用号</b>只清备份痕迹、保留主凭证；<b>已删除的号</b>（不在池）全部清除。
+            不碰官方客户端登录态。
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button type="button" class="xs" id="btnResidueRefresh">刷新清单</button>
+          </div>
+          <div class="tbl-wrap">
+            <table class="acc">
+              <thead><tr><th>账号 UID</th><th>位置</th><th>残留文件</th><th class="num">备份记录</th><th class="c-acts"></th></tr></thead>
+              <tbody id="residueBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+
       <!-- 模型锁池：账号池回答「哪些号不能用」，这张表回答「哪些模型不能用、还要锁多久」。
            数据来自 /panel/api/overview 的 model_locks（与 /status 同源，无锁时为 null）。 -->
       <div class="box">

@@ -92,6 +92,68 @@ func TestDesktopReadActiveUIDFallbackWhenAbsent(t *testing.T) {
 	}
 }
 
+// D9（回归）：新版目录存在但 auth 文件被登出清理，经典目录残留未过期历史会话
+// → 必须返回空 uid，不得降级冻结历史账号。对应 2026-12-19 09:40:53 登出后
+// 09:41:08 网关误冻唐(d806c7bf) 的事故。
+func TestDesktopReadActiveUIDNoFallbackWhenNewDirEmpty(t *testing.T) {
+	root := t.TempDir()
+	newDir := filepath.Join(root, "new")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newF := filepath.Join(newDir, "workbuddy-desktop.info") // 目录存在，文件已删除
+	classicF := writeAuthFixture(t, filepath.Join(root, "classic"), "workbuddy-desktop.info", "uid-history")
+
+	d := &desktopHoldDetector{authFiles: []string{newF, classicF}}
+	uid, err := d.readActiveUID()
+	if err != nil {
+		t.Fatalf("登出清理不应报错, err=%v", err)
+	}
+	if uid != "" {
+		t.Fatalf("新版目录存在但文件被删时不得降级读历史账号, got %q", uid)
+	}
+}
+
+// D10：新版文件删除后重新登录 → 同一 detector 能读到新 uid（缓存不污染恢复路径）。
+func TestDesktopReadActiveUIDRecoversAfterLogout(t *testing.T) {
+	root := t.TempDir()
+	newDir := filepath.Join(root, "new")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newF := filepath.Join(newDir, "workbuddy-desktop.info")
+	classicF := writeAuthFixture(t, filepath.Join(root, "classic"), "workbuddy-desktop.info", "uid-history")
+
+	d := &desktopHoldDetector{authFiles: []string{newF, classicF}}
+	uid, err := d.readActiveUID()
+	if err != nil || uid != "" {
+		t.Fatalf("登出态期望空 uid, got uid=%q err=%v", uid, err)
+	}
+
+	writeAuthFixture(t, newDir, "workbuddy-desktop.info", "uid-current")
+	uid, err = d.readActiveUID()
+	if err != nil || uid != "uid-current" {
+		t.Fatalf("重新登录后应读到新 uid, got uid=%q err=%v", uid, err)
+	}
+}
+
+// D11：经典目录存在但无文件（且新版目录不存在）→ 空 uid、无错误。
+func TestDesktopReadActiveUIDClassicDirEmpty(t *testing.T) {
+	root := t.TempDir()
+	classicDir := filepath.Join(root, "classic")
+	if err := os.MkdirAll(classicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := &desktopHoldDetector{authFiles: []string{
+		filepath.Join(root, "new", "workbuddy-desktop.info"),
+		filepath.Join(classicDir, "workbuddy-desktop.info"),
+	}}
+	uid, err := d.readActiveUID()
+	if err != nil || uid != "" {
+		t.Fatalf("经典目录空应空 uid 无错误, got uid=%q err=%v", uid, err)
+	}
+}
+
 // D5：全部无文件 → 空 uid、无错误。
 func TestDesktopReadActiveUIDNoFiles(t *testing.T) {
 	root := t.TempDir()
@@ -151,5 +213,23 @@ func TestAddedAuthCurrentAuthNoFallback(t *testing.T) {
 	uid2, _, err := d2.currentAuth()
 	if err != nil || uid2 != "uid-old" {
 		t.Fatalf("新版目录不存在应降级, got uid=%q err=%v", uid2, err)
+	}
+}
+
+// D12（回归）：添加账户检测遇到「新版目录存在但 auth 文件被登出清理」时，
+// 不得降级读经典目录残留历史会话，避免新账户被误判为占用。
+func TestAddedAuthCurrentAuthNoFallbackWhenNewDirEmpty(t *testing.T) {
+	root := t.TempDir()
+	newDir := filepath.Join(root, "new")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newF := filepath.Join(newDir, "workbuddy-desktop.info") // 目录存在，文件已删除
+	classicF := writeAuthFixture(t, filepath.Join(root, "classic"), "workbuddy-desktop.info", "uid-old")
+
+	d := &addedAccountDetector{authFiles: []string{newF, classicF}}
+	uid, _, err := d.currentAuth()
+	if err != nil || uid != "" {
+		t.Fatalf("新版目录空不得降级读历史账号, got uid=%q err=%v", uid, err)
 	}
 }

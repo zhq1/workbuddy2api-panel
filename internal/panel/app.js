@@ -1418,6 +1418,68 @@ $('accBody').addEventListener('click', async ev => {
   }
 });
 
+// ── 凭据残留清单与清理 ──────────────────────────────────────────────────────
+// 数据来自 /panel/api/credential_residue：扫描 auths/ 下所有 uid 的残留痕迹。
+// 池内在用号清理时保留主凭证（只删 .bak + 导入备份条目）；池外已删号全清。
+async function loadResidues() {
+  const body = $('residueBody'), note = $('residueNote');
+  if (!body) return;
+  try {
+    const d = await api('credential_residue');
+    const list = Array.isArray(d.residues) ? d.residues : [];
+    note.textContent = list.length ? list.length + ' 个账号有残留' : '无残留';
+    if (!list.length) {
+      setHTML(body, '<tr><td colspan="5"><div class="empty"><div class="big">没有凭据残留</div>已删除账号的凭证已清理干净</div></td></tr>');
+      return;
+    }
+    setHTML(body, list.map(r => {
+      const files = Array.isArray(r.files) ? r.files : [];
+      const fileText = files.length ? files.join('、') : '（无文件，仅备份记录）';
+      const where = r.in_pool
+        ? '<span class="tag warn">账号池在用</span>'
+        : '<span class="tag bad">已删除 / 不在池</span>';
+      return '<tr>' +
+        '<td title="' + esc(r.uid) + '">' + esc(r.uid) + '</td>' +
+        '<td>' + where + '</td>' +
+        '<td style="word-break:break-all">' + esc(fileText) + '</td>' +
+        '<td class="num">' + (r.backup_count || 0) + '</td>' +
+        '<td class="c-acts"><button class="xs ghost danger" data-res-clean="' + esc(r.uid) + '">清理残留</button></td>' +
+        '</tr>';
+    }).join(''));
+  } catch (e) {
+    if (note) note.textContent = '读取失败';
+    setHTML(body, '<tr><td colspan="5"><div class="empty">读取残留清单失败：' + esc(e.message || e) + '</div></td></tr>');
+  }
+}
+
+if ($('residueBody')) $('residueBody').addEventListener('click', async ev => {
+  const b = ev.target.closest('button[data-res-clean]');
+  if (!b) return;
+  const uid = b.dataset.resClean;
+  const inPool = b.closest('tr')?.children[1]?.textContent?.includes('在用');
+  const msg = inPool
+    ? '清理「' + uid + '」的凭据残留？保留在用的主凭证，只删除 .bak 与导入备份记录。'
+    : '清理「' + uid + '」的凭据残留？该号已不在池，将删除全部主凭证、备份与导入备份记录，不可恢复。';
+  if (!confirm(msg)) return;
+  b.disabled = true;
+  try {
+    const r = await api('credential_residue/clean', { method: 'POST', body: JSON.stringify({ uid: uid }) });
+    const n = (r.removed || []).length;
+    toast('已清理 ' + n + ' 处残留' + (r.kept_primary ? '（主凭证已保留）' : '') +
+      (r.cleanup_errors?.length ? '；' + r.cleanup_errors.length + ' 处失败' : ''),
+      r.cleanup_errors?.length ? 'warn' : 'ok');
+    await loadResidues();
+    loadOverview(true);
+  } catch (e) {
+    toast(e.message, 'err');
+    b.disabled = false;
+  }
+});
+if ($('btnResidueRefresh')) $('btnResidueRefresh').onclick = () => loadResidues();
+if ($('residueBox')) $('residueBox').addEventListener('toggle', () => {
+  if ($('residueBox').open) loadResidues();
+});
+
 $('btnCheckinAll').onclick = async () => {
   try { await api('checkin_all', { method: 'POST' }); toast('全部签到已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
