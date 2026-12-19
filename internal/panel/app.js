@@ -614,6 +614,7 @@ function syncAccSelBar() {
    （#338 的可见性不动，新浏览器照样先看到待重登/封禁号），但用户主动选过一次之后，
    刷新/重开保持该选择——运营常用「正常」视图，不必每次重选。空值 = 删键 = 全部。 */
 const ACC_STATES = [
+  ['revoke_blocked', 'revoke 待接回'],
   ['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
   ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['paused', '已暂停选号'],
   ['official_held', '官方客户端占用'],
@@ -628,6 +629,8 @@ let accStateFilter = prefGet('accState');
    - 其余 → 服务端 auth_state（正常）。
    这样「正常」= 真正在选号池里的号，暂停号不再混在里面数。 */
 function accStateOf(s) {
+  // revoke 是上游明确撤销 token family，优先于 auth_state/占用/暂停展示。
+  if (s.revoke_blocked) return 'revoke_blocked';
   const st = s.auth_state || '';
   if (st && st !== 'ok') return st;
   // 官方客户端占用冻结优先于 paused 展示（更强：选号 + 全部自动任务都停）。
@@ -750,7 +753,14 @@ function renderAccounts(list) {
     // 标签直接取服务端 auth_state（issue #338）：/healthz 的 reauth_required 与面板 tag
     // 必须同源。此前前端自己判 session_dead_fails>0 打「待重登」，而真正被禁的 reauth 号
     // 只显示「已禁用」——于是 healthz 说 6 个、面板上数不出 6 个。
-    if (s.disabled) {
+    if (s.revoke_blocked) {
+      cls = 'off';
+      const rvTitle = '上游已撤销 token family；已停刷。重登后点「接回」写回新代次。' +
+        (s.revoke_detail ? '\n证据：' + s.revoke_detail : '');
+      tag = '<span class="tag bad" title="' + esc(rvTitle) + '">revoke · 需重登接回</span>' +
+        (s.revoke_kind ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">类型：' + esc(s.revoke_kind) + (s.revoke_jti_prefix ? ' · 旧 jti ' + esc(s.revoke_jti_prefix) : '') + '</div>' : '');
+    }
+    else if (s.disabled) {
       cls = 'off';
       tag = '<span class="tag bad">' + (ACC_STATES.find(([k]) => k === s.auth_state)?.[1] || '已禁用') + '</span>';
     }
@@ -850,9 +860,12 @@ function renderAccounts(list) {
     // 禁用签到/余额/任务/探活——这些按钮点了后端统一回 423，等于白点；更糟的是用户
     // 会反复点、以为「怎么又不生效」。禁用它们，并把原因写进 title。
     // 注意：停「选号」的暂停/解冻按钮不在此列——它们不动上游，且「解除占用」必须留着。
-    const held = s.official_held || s.desktop_held;
+    const revokeOn = !!s.revoke_blocked;
+    const held = s.official_held || s.desktop_held || revokeOn;
     const heldDis = held ? ' disabled' : '';
-    const heldTitle = ' title="官方客户端占用中：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
+    const heldTitle = revokeOn
+      ? ' title="revoke 已停刷：重登并接回 profile 后再试"'
+      : ' title="官方客户端占用中：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
     // 无个人成长体系的账号（企业版 / 静态 API Key）：签到与成长任务端点在上游对自己
     // 恒失败，按钮点了只会报错，故不渲染；「额度」按钮走企业口径端点照常可用。
     const personal = !(s.enterprise || s.api_key);
@@ -911,10 +924,12 @@ function renderAccounts(list) {
                 : (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
                 : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '">恢复选号</button>'
                             : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (personal ? '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额' : '退出选号，但照常保活 / 刷新额度') + '">暂停选号</button>'))),
-        // 独立槽位：未占用号可一键标记；功能关闭或已冻结时输出空槽保持栅格对齐。
-        (holdOn && !s.official_held && !s.desktop_held
+        // 独立槽位：revoke 号给「接回」；其余未占用号可一键标记。
+        (revokeOn
+                ? '<button class="xs warn" data-a="reattach" data-u="' + esc(s.uid) + '" title="重登后把新 RT 代次写回 Shift profile（自动备份），并清除 revoke 停刷标记">接回</button>'
+                : (holdOn && !s.official_held && !s.desktop_held
                 ? '<button class="xs ghost" data-a="hold" data-u="' + esc(s.uid) + '" title="标记该号正被 WorkBuddy 官方客户端使用：立即冻结选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描">标记占用</button>'
-                : ''),
+                : '')),
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>'),
         '<button class="xs ghost" data-a="remark" data-u="' + esc(s.uid) + '" title="给这个账号起个备注（存服务端，跨浏览器保留）">备注</button>',
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>',
@@ -1361,6 +1376,11 @@ $('accBody').addEventListener('click', async ev => {
   if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
   if (a === 'disable' && !confirm('禁用后该账号不再参与选号（保号任务默认也跳过），需手动解冻才能恢复。若只是想临时让位、仍要保号，请改用「暂停选号」。确认禁用？')) return;
   if (a === 'hold' && !confirm('标记后该号立即停止选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全部自动任务，避免官方客户端多端识别强制退出。确认标记？')) return;
+  let reattachOwner = '';
+  if (a === 'reattach') {
+    if (!confirm('先确认已用该号重新登录。接回会写回 Shift 新 RT 代次（自动备份）并清除 revoke 停刷标记。继续？')) return;
+    reattachOwner = confirm('该号是否已改为 web2api 独占？\n确定 = owner 设为 web2api；取消 = 仅更新代次，保留原 owner。') ? 'web2api' : '';
+  }
   b.disabled = true;
   try {
     if (a === 'checkin') {
@@ -1397,6 +1417,11 @@ $('accBody').addEventListener('click', async ev => {
     } else if (a === 'resume') {
       await api('accounts/' + encodeURIComponent(u) + '/resume', { method: 'POST' });
       toast('已恢复选号', 'ok');
+    } else if (a === 'reattach') {
+      const r = await api('accounts/' + encodeURIComponent(u) + '/revoke_reattach', {
+        method: 'POST', body: JSON.stringify({ confirm: true, owner: reattachOwner }),
+      });
+      toast('已接回新代次：' + (r.jti_prefix || '-') + '，revoke 停刷已解除', 'ok');
     } else if (a === 'hold' || a === 'unhold') {
       // 内存态：标记即冻结选号 + 全部自动任务，解除即恢复；无磁盘扫描。
       const held = a === 'hold';
@@ -2662,6 +2687,8 @@ const CFG_MAP = {
   desktop_detect_interval_seconds: ['pool', 'desktop_detect', 'interval_seconds'],
   desktop_detect_auth_file: ['pool', 'desktop_detect', 'auth_file'],
   desktop_detect_proc_match: ['pool', 'desktop_detect', 'proc_match'],
+  refresh_owner_gate_enabled: ['pool', 'refresh_owner_gate', 'enabled'],
+  refresh_owner_gate_shift_dir: ['pool', 'refresh_owner_gate', 'shift_dir'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],
@@ -2708,7 +2735,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {

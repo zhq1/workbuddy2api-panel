@@ -940,6 +940,10 @@ func (s *Scheduler) runKeepalive(ctx context.Context, spread, selective, force b
 			return // ctx 取消：剩余账号下轮再续
 		}
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
+			// owner 闸门拒绝是「本机主动不刷新」，不是上游判死：不计失败、不禁用。
+			if errors.Is(err, upstream.ErrRefreshBlocked) {
+				continue
+			}
 			var ue *upstream.Error
 			// refresh token 失效 ≠ 账号不可用：AT 还没过期时 chat 仍正常（issue #83）。
 			// 这种号既不计 session dead（连续 3 次保活就会禁用掉健康号），也不打 WARN——

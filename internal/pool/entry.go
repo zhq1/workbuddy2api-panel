@@ -120,6 +120,14 @@ type Status struct {
 	// unknown，见 upstream.RefreshDeadKind）。运维据此区分「等窗口过了重登就行」与
 	// 「这个号彻底废了」（issue #370）。
 	RenewDeadKind string `json:"renew_dead_kind,omitempty"`
+	// RevokeBlocked 上游已明确 revoke 该号 token family，重登接回前停刷。
+	// 与 RenewDead 的区别：RenewDead 只影响续期能力；本标记会让 refresh 闸门
+	// 直接拒绝，零 RT 请求、零重试，避免拿已撤销 family 再撞一次。
+	RevokeBlocked   bool      `json:"revoke_blocked,omitempty"`
+	RevokeKind      string    `json:"revoke_kind,omitempty"`
+	RevokeAt        time.Time `json:"revoke_at,omitempty"`
+	RevokeDetail    string    `json:"revoke_detail,omitempty"`
+	RevokeJTIPrefix string    `json:"revoke_jti_prefix,omitempty"`
 	// AccessExpires access token 到期时刻（零值 = 未知）。RenewDead 时它就是断服时刻，
 	// 面板据此倒计时——「还剩 15 天且救不回来」与「还剩 15 天且能自动续」是两种决策。
 	AccessExpires time.Time `json:"access_expires,omitempty"`
@@ -430,6 +438,14 @@ type entry struct {
 	// invalid_grant / 12153 / gateway401 / unknown）。运维据此区分「等窗口过了重登就行」
 	// 与「这个号彻底废了」（issue #370）。与 renewDead 同生命周期，同样不持久化。
 	renewDeadKind string
+	// revokeBlocked 上游明确 revoke 后的停刷标记（运行态，不持久化）。
+	// 重启后下一轮 refresh 会重新检测；不落盘是为了避免旧 family 的陈旧标记
+	// 在新凭证已接回后仍阻断续期。
+	revokeBlocked   bool
+	revokeKind      string
+	revokeAt        time.Time
+	revokeDetail    string
+	revokeJTIPrefix string
 	// consecutiveFails 连续失败计数（连败降权，issue #114）——「不知道原因的兜底」：
 	// 覆盖 ErrClient（未知 4xx）与传输层失败（连不上上游）这类 applyErrorPolicy
 	// default 分支不罚号的形态。与 sessionDeadFails 同构但独立计数：12153 的终态

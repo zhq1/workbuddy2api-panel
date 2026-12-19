@@ -54,11 +54,14 @@ type Config struct {
 	// Dir 仅供按需对账磁盘标记文件（兼容外部脚本 touch/rm），不参与轮询。
 	OfficialHoldDir      string
 	OfficialHoldEnabled  bool
-	DesktopDetectEnabled bool   // 客户端登录自动检测是否启用（前端区分冻结来源）
-	APIKey               string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode            string // "upstash" / "noop"，仅观测透出
-	Version              string // 面板版本号（展示用）
-	Updater              *updater.Manager
+	DesktopDetectEnabled bool // 客户端登录自动检测是否启用（前端区分冻结来源）
+	// ReattachShiftDir 重登后 profile 代次接回目录（Shift 配置目录）。
+	// 空 = 未配置，接回接口返回 400；main 注入 cfg.Pool.RefreshOwnerGate.ShiftDir 的默认值。
+	ReattachShiftDir string
+	APIKey           string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode        string // "upstash" / "noop"，仅观测透出
+	Version          string // 面板版本号（展示用）
+	Updater          *updater.Manager
 
 	// PollIntervalSec 前端自动刷新间隔（秒）。0 = 用前端缺省值。
 	// 面板每轮刷新会重建若干表格并打一批接口；账号多、或只是开着面板当监控用
@@ -382,6 +385,7 @@ func (p *Panel) routes() {
 	// 凭据残留清单与手动清理：删除账户时同步清理，这里兜底历史遗留/手工拷入的孤儿文件。
 	p.mux.HandleFunc("GET /panel/api/credential_residue", p.credentialResidueList)
 	p.mux.HandleFunc("POST /panel/api/credential_residue/clean", p.credentialResidueClean)
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/revoke_reattach", p.accountRevokeReattach)
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks", p.accountTasks)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept", p.accountTaskAccept)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept_all", p.taskAcceptAll)

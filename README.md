@@ -389,6 +389,11 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 
 1. **入口闸门**：选号、各排程任务、面板单号/全池按钮、后台作业、配额扫描目标均按 uid 过滤冻结号，避免任务状态被推进。
 2. **出站闸门**：`upstream.Client.do()` 是所有账号感知上游请求的唯一出口（`AllowDispatch = pool.CanTouch`）。冻结号或判定未就绪时在此直接拒绝，**一个包都不发到上游**。即使将来新增业务入口忘了判 held，也不会造成客户端与网关双续期。本地拒发不会写冷却/连败计数。
+3. **刷新前 owner 闸门**：冻结只反映「客户端此刻在用」，解冻后本方手里的 RT 可能已是上一代。每次 `refresh` 事务开始前再比对 owner/代次：Shift `credential-owner.json` 中该 uid 仍属 `official_client`，或客户端 `lastRefreshTime` 晚于本方 RT 的 `iat`、或 Shift 的 `rtJtiPrefix` 与本方 RT 的 `jti` 前缀不一致 → 直接拒绝，**刷新请求为 0**，不罚号、不计 session dead、不标 renew_dead。判定只读内存快照（mtime 未变不读盘），改文件需重启生效。
+
+> 结论：同一账号被三方（官方客户端 / Shift / Web2API）共用时，真正的雷是**同一 refresh token family 被多方轮换**，不是「同时在线」。Web2API 建议只放**不参与 Shift 与官方客户端登录的独占号**；已发生 family revoke 的号只能重新登录，闸门不会伪造出有效 RT。Shift 切号仍需按客户端机制重新登录目标号。
+
+**revoke 接回**：refresh 明确返回 `12153 / invalid_grant / Session has been revoked` 时，账号进入 `revoke_blocked` 内存态：停刷、零重试、不禁用、不写冷却；面板显示「revoke · 需重登接回」。重登后点账户池「接回」或调 `POST /panel/api/accounts/{uid}/revoke_reattach`（`confirm:true`，可选 `owner:"web2api"`）：按 uid 从 `session_links.json` 找 accountId，把新 RT 的 `jti` 前 8 位写回 `credential-owner.json` 的 `rtJtiPrefix/updatedAt`，写前备份、失败不改文件。显式 `owner:"web2api"` 后该号跳过客户端代次比对（独占号场景）；留空则保留原 owner，共享号仍会被 owner 闸门挡住，这是预期行为。`revoke_blocked` 不落盘，重启后下一轮 refresh 重新检测。
 
 **启动就绪门**：`desktopHeld` 刻意不落盘，进程重启后内存态必然清零。因此装配期先把 `holdReady` 置 false，同步跑首轮检测（含「客户端未运行」这一确定结论）后才放行。首轮检测失败（进程探测命令报错、认证文件损坏）时保持 false：**全部账号的选号与主动任务停手**，网关请求也被出站闸门拒绝，直到后续某轮检测成功。日志会打印「冻结判定未就绪」。这是刻意选择的 fail-safe——宁可短暂不可用，也不在未知状态下双续期。
 
@@ -411,6 +416,8 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 | `pool.desktop_detect.interval_seconds` | `20` | 周期 1~300 秒 |
 | `pool.desktop_detect.auth_file` | `""` | 非空时覆盖所有平台默认候选；清空恢复自动探测 |
 | `pool.desktop_detect.proc_match` | `""` | Unix=pgrep ERE 模式，Windows=映像名；官方客户端改名时用；清空恢复默认 |
+| `pool.refresh_owner_gate.enabled` | `true` | 刷新前 owner/代次闸门；关闭 = 回到旧行为 |
+| `pool.refresh_owner_gate.shift_dir` | `""` | Shift 凭据目录；留空 = `~/.workbuddy-shift`，只读 |
 
 账户池对该号显示「官方客户端使用中·自动冻结」并高亮，自动冻结期间按钮不可用（人工无权解除，须退出客户端）。人工冻结仍可在账户池点「标记占用 / 解除」。
 

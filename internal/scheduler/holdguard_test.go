@@ -1,11 +1,14 @@
 package scheduler
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
 // TC-G1：排程统一门 canTouch 逐实例覆盖。
@@ -110,4 +113,41 @@ func TestSchedulerCanTouchRestored(t *testing.T) {
 		t.Fatal("解冻+就绪后应放行")
 	}
 	_ = time.Now()
+}
+
+// TC-G2：owner 闸门拒绝的 refresh 不是上游判死——保活不得计 session dead / 禁用。
+func TestKeepaliveOwnerGateBlockDoesNotPenalize(t *testing.T) {
+	p := pool.New("")
+	defer p.Close()
+	p.Add(&auth.Auth{UID: "u", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1})
+	c := upstream.New()
+	c.RefreshGuard = func(uid, rt string) error { return upstream.ErrRefreshOwnerBlocked }
+	s := New(Config{Pool: p, Upstream: c})
+	s.runKeepalive(context.Background(), false, false, true)
+	st, ok := p.Status("u")
+	if !ok {
+		t.Fatal("account missing")
+	}
+	if st.SessionDeadFails != 0 || st.Disabled || st.RenewDead {
+		t.Fatalf("闸门拒绝被误罚: sessionDead=%d disabled=%v renewDead=%v", st.SessionDeadFails, st.Disabled, st.RenewDead)
+	}
+}
+
+// TC-G3：余额 401 求证遇到 owner 闸门拒绝时直接返回，不记 backoff、不判死。
+func TestBalance401OwnerGateBlockDoesNotPenalize(t *testing.T) {
+	p := pool.New("")
+	defer p.Close()
+	p.Add(&auth.Auth{UID: "u", AccessToken: "at", RefreshToken: "rt"})
+	c := upstream.New()
+	c.RefreshGuard = func(uid, rt string) error { return upstream.ErrRefreshOwnerBlocked }
+	s := New(Config{Pool: p, Upstream: c})
+	ue := &upstream.Error{Status: 401, Msg: "unauthorized"}
+	s.noteBalanceAuthFailure(p.AuthByUID("u"), "u", ue)
+	st, _ := p.Status("u")
+	if st.SessionDeadFails != 0 || st.Disabled || st.RenewDead {
+		t.Fatalf("闸门拒绝被误罚: sessionDead=%d disabled=%v renewDead=%v", st.SessionDeadFails, st.Disabled, st.RenewDead)
+	}
+	if !errors.Is(upstream.ErrRefreshOwnerBlocked, upstream.ErrRefreshBlocked) {
+		t.Fatal("owner 错误必须归属父 sentinel")
+	}
 }

@@ -731,6 +731,14 @@ type Config struct {
 			// 留空用内置三端默认值。
 			ProcMatch string `json:"proc_match"`
 		} `json:"desktop_detect"`
+		// RefreshOwnerGate 刷新前 owner 闸门（默认启用）。冻结只挡「客户端此刻在用」，
+		// 解冻后上一代 RT 仍会撞 token family revoke；闸门在每次 refresh 前比对
+		// owner/代次，命中即拒绝，RT 请求为 0。关闭后回到旧行为（零回归）。
+		// ShiftDir 留空按平台默认 <home>/.workbuddy-shift；只读，不写客户端文件。
+		RefreshOwnerGate struct {
+			Enabled  bool   `json:"enabled"`
+			ShiftDir string `json:"shift_dir"`
+		} `json:"refresh_owner_gate"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -1129,6 +1137,9 @@ func Default() *Config {
 	c.Pool.DesktopDetect.IntervalSeconds = 20
 	c.Pool.DesktopDetect.AuthFile = ""
 	c.Pool.DesktopDetect.ProcMatch = ""
+	// 刷新前 owner 闸门默认启用：只读客户端/Shift 状态，命中才拒绝刷新。
+	c.Pool.RefreshOwnerGate.Enabled = true
+	c.Pool.RefreshOwnerGate.ShiftDir = ""
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"

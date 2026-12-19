@@ -249,6 +249,24 @@ func main() {
 	// 或 uid 被冻结时直接拒绝，一个包都不发到上游，杜绝双续期。
 	up.AllowDispatch = p.CanTouch
 
+	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡
+	// 「此刻在用」，解冻后上一代 RT 仍会撞 family revoke；这一层零 RT 请求。
+	ownerGate := newOwnerGate(cfg, p)
+	up.RefreshGuard = func(uid string, rt string) error {
+		// revoke 闸门独立于 owner 闸门：即使 owner 检查被关，已 revoke 的 family
+		// 也必须在发 RT 请求前停住。
+		if p.RevokeBlocked(uid) {
+			return upstream.ErrRefreshRevoked
+		}
+		return ownerGate.Check(uid, rt)
+	}
+	// 真实上游 revoke 只由 refresh 错误链触发；本地闸门拒绝不会走到这里。
+	up.OnRefreshRevoked = func(uid, rt, kind, detail, jtiPrefix string) {
+		if p.MarkRevokeBlocked(uid, kind, detail, jtiPrefix) {
+			log.Printf("WARN: 账号 %s refresh 被上游 revoke（%s），已停刷；重登后需接回 profile", uid, kind)
+		}
+	}
+
 	// 出站 ClientHello 指纹档位：默认 node（复刻官方 Node/OpenSSL 的 JA3/JA4）。
 	// 配 go 才退回 crypto/tls 原生形态——唯一用途是指纹导致握手异常时紧急回滚。
 	if err := up.SetTLSFingerprint(cfg.Upstream.TLSFingerprint); err != nil {
@@ -639,6 +657,7 @@ func main() {
 		OfficialHoldDir:      officialHoldDir(cfg),
 		OfficialHoldEnabled:  cfg.Pool.OfficialHold.Enabled,
 		DesktopDetectEnabled: cfg.Pool.DesktopDetect.Enabled,
+		ReattachShiftDir:     resolveShiftDir(cfg),
 		OnAccountAdded:       addedHold.onAccountAdded,
 		APIKey:               cfg.APIKey,
 		RedisMode:            redisMode,
@@ -1403,6 +1422,9 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("pool.desktop_detect.interval_seconds", current.Pool.DesktopDetect.IntervalSeconds, next.Pool.DesktopDetect.IntervalSeconds)
 	changed("pool.desktop_detect.auth_file", current.Pool.DesktopDetect.AuthFile, next.Pool.DesktopDetect.AuthFile)
 	changed("pool.desktop_detect.proc_match", current.Pool.DesktopDetect.ProcMatch, next.Pool.DesktopDetect.ProcMatch)
+	// owner 闸门在启动装配期注入 Client.RefreshGuard，改完必须重启。
+	changed("pool.refresh_owner_gate.enabled", current.Pool.RefreshOwnerGate.Enabled, next.Pool.RefreshOwnerGate.Enabled)
+	changed("pool.refresh_owner_gate.shift_dir", current.Pool.RefreshOwnerGate.ShiftDir, next.Pool.RefreshOwnerGate.ShiftDir)
 	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。

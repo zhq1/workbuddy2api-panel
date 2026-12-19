@@ -47,6 +47,10 @@ func (s *Scheduler) noteBalanceAuthFailure(a *auth.Auth, uid string, probeErr er
 		return
 	}
 	rerr := s.cfg.Upstream.RefreshToken(a)
+	if errors.Is(rerr, upstream.ErrRefreshBlocked) {
+		// owner 闸门：本机主动不续期，既不判死也不记入 backoff。
+		return
+	}
 	if rerr == nil {
 		if serr := a.SaveAtomic(); serr != nil {
 			log.Printf("balance %s: 401 后刷新成功但落盘失败: %v", label, serr)

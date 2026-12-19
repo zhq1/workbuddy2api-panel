@@ -2553,6 +2553,12 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <label class="fld"><span class="lb">进程匹配覆盖</span>
               <input name="desktop_detect_proc_match" placeholder="留空 = Unix pgrep 模式 / Windows WorkBuddy.exe">
               <span class="hint">留空用内置值：Unix 用 <code>pgrep -f</code> 匹配新版 <code>~/.workbuddy/app</code> 或经典 <code>CodeBuddyExtension</code>；Windows 用 <code>tasklist</code> 查 <code>WorkBuddy.exe</code>。官方客户端改名时在此填 Unix ERE 模式或 Windows 映像名；清空恢复默认。进程未运行则直接全解冻，不读认证文件。</span></label>
+            <div class="switch"><span class="lb">刷新前 owner 闸门（默认开启）</span>
+              <input type="checkbox" name="refresh_owner_gate_enabled">
+              <span class="hint"><b>改动后重启生效</b>。冻结只挡「客户端此刻在用」；解冻后上一代 RT 仍会撞 token family revoke。闸门在每次 refresh 前比对 owner/代次，命中即拒绝，<b>刷新请求为 0</b>，不罚号、不判死。关闭 = 回到旧行为。</span></div>
+            <label class="fld"><span class="lb">Shift 凭据目录覆盖</span>
+              <input name="refresh_owner_gate_shift_dir" placeholder="留空 = ~/.workbuddy-shift">
+              <span class="hint">只读 <code>credential-owner.json</code>（owner / rtJtiPrefix）与 <code>session_links.json</code>（accountId→uid 映射），不写、不删客户端文件。留空按平台默认；清空恢复默认。</span></label>
           </div>
         </div>
 
