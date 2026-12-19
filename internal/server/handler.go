@@ -2271,7 +2271,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if st, ok := h.cfg.Pool.Status(acct.UID); ok && st.SessionDeadFails > 0 {
 					usable = false
 				}
-				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && usable {
+				if errors.Is(err, upstream.ErrRefreshBlocked) {
+					// owner 闸门拒绝：本机主动不续期（RT 请求为 0），不是账号故障。
+					// 用现有 AT 发本次请求，不罚号、不换号、不标 renew_dead。
+					log.Printf("INFO: [server] 账号 %s refresh 被 owner 闸门拒绝，用现有 token 继续（不罚号）",
+						logfmt.Label(acct.UID, acct.Nickname))
+				} else if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && usable {
 					kind := upstream.RefreshDeadKind(ue)
 					h.cfg.Pool.MarkRenewDead(acct.UID, kind)
 					log.Printf("INFO: [server] 账号 %s refresh token 已失效（%s）但 access token 仍有效，用现有 token 继续",

@@ -1037,6 +1037,19 @@ type Client struct {
 	// 与 BeforeDispatch 同挂 do()，一次覆盖全部账号感知出站点。
 	AllowDispatch func(uid string) bool
 
+	// RefreshGuard 刷新前 owner 闸门：在 refresh 事务开始前按 (uid, RT) 裁决。
+	// 返回非 nil 时不发出任何 refresh 请求、不计入 12153 连败、不轮换 RT。
+	// main 注入 ownerGate.Check；nil = 不检查（库调用方/旧测试默认行为不变）。
+	// 与 AllowDispatch 的分工：AllowDispatch 守「本号是否被冻结」，RefreshGuard
+	// 守「这枚 RT 是否属于当前 owner 的代次」——后者在解冻后仍可能拒绝，
+	// 因为客户端/Shift 已把同一 token family 换过一代。
+	RefreshGuard func(uid string, refreshToken string) error
+
+	// OnRefreshRevoked 真实上游 revoke 回调：只在 refresh 明确返回
+	// invalid_grant / 12153 / Session has been revoked 且未被并发刷新覆盖时调用一次。
+	// main 注入 pool.MarkRevokeBlocked。本地闸门拒绝绝不触发本回调。
+	OnRefreshRevoked func(uid string, refreshToken, kind, detail, jtiPrefix string)
+
 	// TLSFingerprint 出站 ClientHello 指纹档位："node"（默认，复刻官方
 	// Node/OpenSSL 形态）或 "go"（crypto/tls 原生，排障/回滚用）。
 	// 空值等价 "node"。用 SetTLSFingerprint 改，别直接赋值——直接赋值不会
@@ -1711,6 +1724,7 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) error 
 }
 
 // refresh 刷新事务编排：
+//  0. owner 闸门：owner/代次不属于 web2api 时直接拒绝，零 RT 请求；
 //  1. 取 RT/AT 快照（a.mu 内，短）；
 //  2. 按 RT 查 60s 宽限结果 → 命中直接合并；
 //  3. 同 RT 已有在途刷新 → 等它，不重复发请求；
@@ -1720,6 +1734,13 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) error 
 //
 // 锁序：refreshMu → a.mu；网络 I/O 不持任何锁。
 func (c *Client) refresh(a *auth.Auth, within time.Duration, force bool) error {
+	// owner 闸门必须在取快照/查 60s 宽限之前：即便上一轮刷新结果仍在宽限窗内，
+	// owner 已切换时也不能复用——那枚 RT 已经可能属于被撤销的 family。
+	if c.RefreshGuard != nil && a != nil {
+		if err := c.RefreshGuard(a.UID, a.RefreshTokenValue()); err != nil {
+			return err
+		}
+	}
 	a.Lock()
 	rtSnapshot := a.RefreshToken
 	atBefore := a.AccessToken
@@ -1861,7 +1882,10 @@ func (c *Client) applyRefresh(a *auth.Auth, r *refreshResult, atBefore, rtSnapsh
 		changed := a.AccessToken != atBefore && a.RefreshToken != rtSnapshot
 		a.Unlock()
 		if changed {
-			return nil
+			return nil // 并发落败：别人已刷成功，本次失败不算 revoke
+		}
+		if kind, detail, ok := RefreshRevokeInfo(r.err); ok && c.OnRefreshRevoked != nil {
+			c.OnRefreshRevoked(a.UID, rtSnapshot, kind, detail, RefreshTokenJTIPrefix(rtSnapshot))
 		}
 		return r.err
 	}

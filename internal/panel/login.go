@@ -688,6 +688,9 @@ func (p *Panel) saveLoginAuth(a *auth.Auth) (isNew bool, err error) {
 	// 连坐计数。Add 对已在池的号是原地复用旧 entry，不撤的话面板会一直显示
 	// 「不可续期」，甚至因此被保活排除在外，永远等不到能清它的那次 refresh（issue #370）。
 	p.cfg.Pool.ClearSessionDead(a.UID)
+	// 重登换上新 RT 后，旧的 revoke 停刷标记必须撤掉；profile 代次接回由
+	// /panel/api/accounts/{uid}/revoke_reattach 单独完成，二者职责分开。
+	p.cfg.Pool.ClearRevokeBlocked(a.UID)
 	return isNew, nil
 }
 

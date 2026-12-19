@@ -22,6 +22,9 @@ func TestDesktopDetectConfigUIVisibleAndDocumented(t *testing.T) {
 		`name="desktop_detect_interval_seconds"`,
 		`name="desktop_detect_auth_file"`,
 		`name="desktop_detect_proc_match"`,
+		`name="refresh_owner_gate_enabled"`,
+		`name="refresh_owner_gate_shift_dir"`,
+		`token family revoke`,
 		`默认开启`,
 		`改动需重启生效`,
 		`多点激活`,
@@ -60,6 +63,9 @@ func TestDesktopDetectConfigMapping(t *testing.T) {
 		`desktop_detect_auth_file: ['pool', 'desktop_detect', 'auth_file']`,
 		`desktop_detect_proc_match: ['pool', 'desktop_detect', 'proc_match']`,
 		`'desktop_detect_auth_file', 'desktop_detect_proc_match'`,
+		`refresh_owner_gate_enabled: ['pool', 'refresh_owner_gate', 'enabled']`,
+		`refresh_owner_gate_shift_dir: ['pool', 'refresh_owner_gate', 'shift_dir']`,
+		`'refresh_owner_gate_shift_dir'`,
 	} {
 		if !strings.Contains(js, s) {
 			t.Errorf("app.js 缺少映射/清空语义 %q", s)
@@ -103,6 +109,45 @@ process.stdout.write(JSON.stringify(ctx.collectConfig().pool.desktop_detect));`
 		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
 	}
 	want := `{"enabled":false,"interval_seconds":20,"auth_file":"","proc_match":""}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
+	}
+}
+
+// TC-UI4 刷新前 owner 闸门字段逐实例验证：关闭开关 + 清空目录必须照发。
+func TestAppJSCollectConfigRefreshOwnerGate(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; collectConfig test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('const CFG_MAP');
+const end = src.indexOf('/* Go 时长字段即时校验');
+if (start < 0 || end < 0 || end < start) throw new Error('collectConfig region not found');
+const mk = (type, value, checked) => ({ type, value, checked: !!checked });
+const cfgForm = { elements: {
+  refresh_owner_gate_enabled: mk('checkbox', 'on', false),
+  refresh_owner_gate_shift_dir: mk('text', ''),
+}};
+const ctx = {
+  Date, Number, String, Math, Map, Array, Object, isNaN, URLSearchParams, Set,
+  document: { getElementById: id => (id === 'cfgForm' ? cfgForm : null) },
+  $: id => (id === 'cfgForm' ? cfgForm : null),
+};
+vm.createContext(ctx);
+vm.runInContext("'use strict';\n" + src.slice(start, end) + '\nthis.collectConfig = collectConfig;', ctx);
+process.stdout.write(JSON.stringify(ctx.collectConfig().pool.refresh_owner_gate));`
+	path := filepath.Join(t.TempDir(), "collect-owner-gate.cjs")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, path, "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
+	}
+	want := `{"enabled":false,"shift_dir":""}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
 	}
