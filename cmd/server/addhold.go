@@ -134,6 +134,11 @@ func (d *addedAccountDetector) currentAuth() (uid string, lastActive time.Time, 
 		if groupHasFile {
 			break // 本组已有文件但不能确定在用账号 → 不降级
 		}
+		// 目录存在但候选文件全无 = 客户端登出清理；经典目录的历史会话不得补位。
+		// 仅当目录本身不存在（旧版客户端）才降级到下一组。
+		if st, e := os.Stat(filepath.Dir(group[0])); e == nil && st.IsDir() {
+			break
+		}
 	}
 	return "", time.Time{}, nil
 }

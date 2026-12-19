@@ -218,7 +218,8 @@ func groupAuthFilesByDir(files []string) [][]string {
 //   - 高优先级组的文件存在但损坏/读取失败/uid 空时，绝不降级到低优先级组，
 //     而是返回错误（fail-safe 保持现状）或确定无登录（全解冻）。经典目录常残留
 //     数月前未过期的历史会话，降级会把历史账号误判为"当前在用"并错误冻结。
-//   - 仅当高优先级目录整个不存在（无文件）时才降级到下一组。
+//   - 仅当高优先级目录本身不存在（旧版客户端从未创建）时才降级到下一组；
+//     目录存在但候选文件全无（登出清理）视为确定无登录，不降级读历史残留。
 //
 // mtime 未变直接返回缓存值（零读盘）。无任何候选文件返回空 uid（客户端已登出）。
 func (d *desktopHoldDetector) readActiveUID() (string, error) {
@@ -246,7 +247,15 @@ func (d *desktopHoldDetector) readActiveUID() (string, error) {
 			cands = append(cands, candidate{f, st.ModTime()})
 		}
 		if !groupHasFile {
-			continue // 整组不存在 → 降级到下一组
+			// 目录存在但候选文件全无 = 客户端已登出并清理了 auth 文件。
+			// 此时经典目录常残留数月前的历史会话（expiresAt 未过期），
+			// 降级会把历史账号误判为"当前在用"并错误冻结。
+			// 只有目录本身不存在（旧版客户端从未创建）才允许降级。
+			if st, err := os.Stat(filepath.Dir(group[0])); err == nil && st.IsDir() {
+				d.clearWarn()
+				return "", nil
+			}
+			continue // 目录不存在 → 降级到下一组
 		}
 		// 本组已有文件：只在本组判定，绝不降级。
 		sort.Slice(cands, func(i, j int) bool { return cands[i].mtime.After(cands[j].mtime) })

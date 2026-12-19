@@ -379,6 +379,9 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.accountCheckin)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.accountBalance)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.accountRemove)
+	// 凭据残留清单与手动清理：删除账户时同步清理，这里兜底历史遗留/手工拷入的孤儿文件。
+	p.mux.HandleFunc("GET /panel/api/credential_residue", p.credentialResidueList)
+	p.mux.HandleFunc("POST /panel/api/credential_residue/clean", p.credentialResidueClean)
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks", p.accountTasks)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept", p.accountTaskAccept)
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept_all", p.taskAcceptAll)
@@ -1499,19 +1502,18 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
-	fileMsg := ""
-	if a.FilePath != "" {
-		if err := os.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
-			fileMsg = err.Error()
-		}
-	}
-	if fileMsg != "" {
-		log.Printf("panel: remove uid=%s（auth 文件删除失败: %s）", uid, fileMsg)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "file_error": fileMsg})
+	// 清理本网关持有的全部凭据痕迹：主文件 + .bak + 导入备份清单条目。
+	// 只动 auths/，不碰官方客户端的登录态。
+	removed, cleanErrs := removeAccountCredentials(uid, a.FilePath, p.cfg.AuthDir)
+	log.Printf("panel: remove uid=%s（已出池，清理凭据 %d 处: %v）", uid, len(removed), removed)
+	if len(cleanErrs) > 0 {
+		log.Printf("panel: remove uid=%s（凭据清理错误: %v）", uid, cleanErrs)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "removed": removed, "cleanup_errors": cleanErrs,
+		})
 		return
 	}
-	log.Printf("panel: remove uid=%s（已出池并删除凭证文件）", uid)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
 }
 
 // ---------------------------------------------------------------------------
