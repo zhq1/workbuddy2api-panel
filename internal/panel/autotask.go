@@ -790,8 +790,9 @@ func (p *Panel) accountTaskAuto(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.unlockAccount(uid)
 	outcome := p.executeAutoTask(a, act)
-	log.Printf("panel: 任务动作 uid=%s code=%s status=%s progress %s -> %s claimed=%v",
-		uid, act.TaskCode, outcome.Status, outcome.ProgressBefore, outcome.ProgressAfter, outcome.Claimed)
+	log.Printf("panel: 任务动作 uid=%s code=%s status=%s progress %s -> %s claimed=%v msg=%q",
+		uid, act.TaskCode, outcome.Status, outcome.ProgressBefore, outcome.ProgressAfter, outcome.Claimed,
+		truncateStr(outcome.Message, 200))
 	writeJSON(w, http.StatusOK, outcome.resultMap(act))
 }
 
@@ -840,6 +841,16 @@ func taskProgressReached(t *upstream.Task) bool {
 		t.AcceptStatus == "completed" || strings.EqualFold(t.Status, "complete"))
 }
 
+// autoTaskLogLine 生成任务执行结果日志行。必须带 msg（失败原因/动作说明）：
+// 原实现只打 status/progress/claim_error，status=error 时原因（如查询任务失败、
+// 上游 401、429）全部丢失，日志里只见 25 条 status=error 无从定位。
+func autoTaskLogLine(uid, taskCode string, out autoTaskOutcome) string {
+	return fmt.Sprintf("panel: task auto uid=%s code=%s status=%s progress=%s->%s claimed=%v claim_error=%q msg=%q",
+		uid, taskCode, out.Status, truncateStr(out.ProgressBefore, 64),
+		truncateStr(out.ProgressAfter, 64), out.Claimed, truncateStr(out.ClaimError, 180),
+		truncateStr(out.Message, 200))
+}
+
 // executeAutoTask 统一执行任务：只在服务端确认进度达标后领奖，只有服务端确认已领
 // 或领奖接口成功才返回 done。已达标未领取时先领奖，避免重复执行真实对话动作。
 func (p *Panel) executeAutoTask(a *auth.Auth, act *autoAction) (out autoTaskOutcome) {
@@ -852,9 +863,7 @@ func (p *Panel) executeAutoTask(a *auth.Auth, act *autoAction) (out autoTaskOutc
 		uid = a.UID
 	}
 	defer func() {
-		log.Printf("panel: task auto uid=%s code=%s status=%s progress=%s->%s claimed=%v claim_error=%q",
-			uid, taskCode, out.Status, truncateStr(out.ProgressBefore, 64),
-			truncateStr(out.ProgressAfter, 64), out.Claimed, truncateStr(out.ClaimError, 180))
+		log.Print(autoTaskLogLine(uid, taskCode, out))
 	}()
 	if a == nil {
 		return autoTaskOutcome{Status: "error", Message: "账号凭证不可用"}
