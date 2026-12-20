@@ -680,6 +680,9 @@ func main() {
 			s["pool_accounts"] = len(p.List())
 			return s
 		},
+		// 添加账号弹窗的 Shift 扫描标签：脱敏清单 + 勾选入池（借用槽位，不复制令牌）。
+		ShiftBorrowAccounts: func() []map[string]any { return shiftBorrow.Accounts() },
+		ShiftBorrowAdd:      func(uids []string) map[string]any { return shiftBorrow.AddVirtualAccounts(uids) },
 		// 预设默认值（只读）：与 FillMissingConfigKeys 同一口径，供面板「恢复默认值」按钮回填。
 		LoadDefaults: func() map[string]any {
 			m, err := defaultConfigMap()

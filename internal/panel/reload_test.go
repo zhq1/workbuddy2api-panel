@@ -377,3 +377,18 @@ func TestReloadSerialisesWithPanelMutations(t *testing.T) {
 		t.Fatalf("并发结束后池应与目录一致，实际 %v", got)
 	}
 }
+
+// 覆盖矩阵 RELOAD-SB-01：目录热重载不得剔除 Shift 借用槽位（它没有 auth 文件是设计如此）。
+// 编号 RELOAD-SB-01 | 场景 借用槽位 vs 文件缺席 | 输入 池内虚拟账号 + 目录仅一份真实文件 |
+// 预期 连续两轮重载后虚拟账号仍在池 | 实际 ReloadAccountsReason 断言 | 覆盖目标 槽位不被误删
+func TestReloadKeepsShiftVirtualSlot(t *testing.T) {
+	e := newReloadEnv(t)
+	e.writeAuth("keep", "at-keep", time.Now().Add(24*time.Hour).Unix())
+	e.pool.Add(&auth.Auth{UID: "shift-v", ShiftBorrowVirtual: true})
+	for i := 0; i < 3; i++ {
+		e.reload()
+	}
+	if e.pool.AuthByUID("shift-v") == nil {
+		t.Fatal("Shift 借用槽位不应被目录热重载剔除")
+	}
+}

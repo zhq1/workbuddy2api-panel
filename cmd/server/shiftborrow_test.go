@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -155,6 +156,7 @@ func newBorrowTestRig(t *testing.T) (*shiftBorrower, *pool.Pool, *auth.Auth, str
 		t.Fatal(err)
 	}
 	cfg.Pool.ShiftBorrow.ShiftDir = dir
+	cfg.StateFile = filepath.Join(dir, "state.json")
 	p := pool.New("")
 	authPath := filepath.Join(dir, "auth-u1.json")
 	rawAuth := []byte(`{"auth":{"accessToken":"own-at","refreshToken":"own-rt","expiresAt":1900000000,"domain":""},"account":{"uid":"u1"}}`)
@@ -399,6 +401,117 @@ func TestShiftBorrowUnknownExpiryStillBorrows(t *testing.T) {
 }
 
 // 覆盖矩阵 SB-EXP-04：到期fast-path 用缓存判过期，零磁盘读也能清掉借用。
+// 覆盖矩阵 SB-VIEW-01：添加账号弹窗的扫描列表脱敏并带名称/uid/id/令牌/池内状态。
+// 编号 SB-VIEW-01 | 场景 脱敏清单 | 输入 accounts.json 含元数据 + 一条已在池账号 |
+// 预期 昵称/id/令牌状态/池内状态可见，access_token 与 refresh_token 绝不出现 | 实际 Accounts() JSON 断言 | 覆盖目标 前端展示数据源
+func TestShiftAccountsViewRedactedAndEnriched(t *testing.T) {
+	b, _, _, dir := newBorrowTestRig(t)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	raw := `[{"uid":"u1","id":"aid-1","nickname":"海梅","variant":"cn","domain":"www.codebuddy.cn","access_token":"SECRET_AT_MUST_NOT_LEAK","refresh_token":"SECRET_RT_MUST_NOT_LEAK","expiresAt":` + strconv.FormatInt(far, 10) + `,"profile_raw":{"phoneNumber":"181****6517"}},
+	{"uid":"u2","id":"aid-2","nickname":"呦","access_token":"AT2","expiresAt":` + strconv.FormatInt(far, 10) + `}]`
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := b.Accounts()
+	if len(rows) != 2 {
+		t.Fatalf("accounts = %d, want 2", len(rows))
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"SECRET_AT_MUST_NOT_LEAK", "SECRET_RT_MUST_NOT_LEAK", "AT2", "access_token", "refresh_token"} {
+		if strings.Contains(string(encoded), leak) {
+			t.Fatalf("scan view leaked %q: %s", leak, encoded)
+		}
+	}
+	byUID := map[string]map[string]any{}
+	for _, r := range rows {
+		byUID[fmt.Sprint(r["uid"])] = r
+	}
+	u1 := byUID["u1"]
+	if u1 == nil || u1["nickname"] != "海梅" || u1["id"] != "aid-1" || u1["token_status"] != "ready" {
+		t.Fatalf("u1 metadata missing: %+v", u1)
+	}
+	if u1["phone"] != "181****6517" || u1["variant"] != "cn" {
+		t.Fatalf("u1 display fields missing: %+v", u1)
+	}
+	if u1["in_pool"] != true { // rig 里 u1 是真实凭据账号
+		t.Fatalf("u1 should be in pool: %+v", u1)
+	}
+	if byUID["u2"]["in_pool"] != false {
+		t.Fatalf("u2 should not be in pool: %+v", byUID["u2"])
+	}
+}
+
+// 覆盖矩阵 SB-VIRT-01：勾选入池只写 uid 清单，取消勾选移除槽位，重启可恢复。
+// 编号 SB-VIRT-01 | 场景 借用槽位增删/持久化 | 输入 勾选 u1/u2 → 再只勾 u2 → 新 borrower 重建 |
+// 预期 added=2、无 auth 文件、取消后 u1 出池、重建后 u2 仍在 | 实际 内存+磁盘断言 | 覆盖目标 添加账号入池闭环
+func TestShiftAddVirtualAccountsRoundTrip(t *testing.T) {
+	b, p, _, dir := newBorrowTestRig(t)
+	// rig 已有一个真实 u1：用 u2/u3 验证槽位，避免覆盖真实凭据。
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(`[
+		{"uid":"u2","id":"aid-2","nickname":"槽位二","domain":"www.codebuddy.cn","access_token":"AT2"},
+		{"uid":"u3","id":"aid-3","nickname":"槽位三","domain":"www.codebuddy.cn","access_token":"AT3"}
+	]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := b.AddVirtualAccounts([]string{"u2", "u3"})
+	if res["ok"] != true || res["added"] != 2 {
+		t.Fatalf("add result = %+v", res)
+	}
+	for _, uid := range []string{"u2", "u3"} {
+		a := p.AuthByUID(uid)
+		if a == nil || !a.ShiftBorrowVirtual {
+			t.Fatalf("%s should be virtual slot", uid)
+		}
+		if got := a.AccessTokenValue(); got != "AT"+uid[1:] {
+			t.Fatalf("%s should borrow AT immediately, got %q", uid, got)
+		}
+	}
+	if _, err := os.Stat(b.manifestPath()); err != nil {
+		t.Fatalf("manifest not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "workbuddy-u2.json")); !os.IsNotExist(err) {
+		t.Fatalf("borrow slot must not create auth file: %v", err)
+	}
+	// 取消勾选 u2：槽位移除；u3 保留。
+	res = b.AddVirtualAccounts([]string{"u3"})
+	if res["ok"] != true || p.AuthByUID("u2") != nil || p.AuthByUID("u3") == nil {
+		t.Fatalf("uncheck result = %+v, u2=%v u3=%v", res, p.AuthByUID("u2"), p.AuthByUID("u3"))
+	}
+	// 重启：state.json 的占位账号应被清单重建为借用槽位。
+	p2 := pool.New("")
+	b2 := newShiftBorrower(b.cfg, p2)
+	p2.Add(&auth.Auth{UID: "u3"}) // 模拟 pool.load 从 state.json 恢复的占位
+	b2.scanOnce()
+	a2 := p2.AuthByUID("u3")
+	if a2 == nil || !a2.ShiftBorrowVirtual || a2.AccessTokenValue() != "AT3" {
+		t.Fatalf("restart restore failed: %+v", a2)
+	}
+}
+
+// 覆盖矩阵 SB-VIRT-02：借用槽位未借到 AT 时不可选、刷新被拒；借到后可选。
+// 编号 SB-VIRT-02 | 场景 槽位选号/刷新守卫 | 输入 手工虚拟账号 → 置位借用 |
+// 预期 Pick nil + Guard 拒绝 → Pick 命中 | 实际 Pool.Pick/Guard 断言 | 覆盖目标 空 token 不出站
+func TestShiftVirtualSlotNotSelectableUntilBorrowed(t *testing.T) {
+	b, p, _, _ := newBorrowTestRig(t)
+	p.Remove("u1") // 清空 rig 里的真实账号，只观察虚拟槽位
+	a := &auth.Auth{UID: "v1", ShiftBorrowVirtual: true}
+	p.Add(a)
+	if err := b.Guard("v1", "rt-any"); !errors.Is(err, upstream.ErrRefreshBorrowed) {
+		t.Fatalf("virtual refresh must be blocked: %v", err)
+	}
+	if got := p.Pick(); got != nil {
+		t.Fatalf("virtual slot without AT must not be picked: %+v", got)
+	}
+	a.SetBorrowedAccessToken("shift-at")
+	p.SetShiftBorrowed("v1", true)
+	if got := p.Pick(); got != a {
+		t.Fatalf("borrowed virtual slot should be pickable, got %+v", got)
+	}
+}
+
 func TestShiftBorrowExpireCachedWithoutDiskRead(t *testing.T) {
 	b, p, a, dir := newBorrowTestRig(t)
 	acc := filepath.Join(dir, "accounts.json")

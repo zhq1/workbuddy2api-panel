@@ -192,6 +192,12 @@ func (p *Panel) removeMissingLocked(seen map[string]bool, force bool, res *Reloa
 			delete(p.reloadMissing, st.UID)
 			continue
 		}
+		// Shift 借用槽位没有 auth 文件是设计如此：清单由借用扫描器管理，
+		// 目录热重载不能把它当「凭证文件被删」而剔除。
+		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil && a.ShiftBorrowVirtual {
+			delete(p.reloadMissing, st.UID)
+			continue
+		}
 		// 护栏 4：文件其实在盘上（可能是面板刚写入、或扫描竞态）→ 视为在场，不计缺席。
 		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil && a.FilePath != "" {
 			if _, statErr := os.Stat(a.FilePath); statErr == nil {

@@ -191,3 +191,79 @@ console.log('shift restore isolation passed');`
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 }
+
+// 覆盖矩阵 UI-SB-05：添加账号弹窗新增 Shift 扫描页，勾选后入池按钮可见。
+// 编号 UI-SB-05 | 场景 页面结构 | 输入 index.html + app.js 字符串 |
+// 预期 页签/表格/按钮/两个端点齐全 | 实际 Go 断言 | 覆盖目标 用户入口完整
+func TestShiftScanTabInAddAccountModal(t *testing.T) {
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-tab="shift"`, `id="addTabShift"`, `id="btnShiftAccountsScan"`,
+		`id="shiftAccountsBody"`, `id="shiftAccountsNote"`, `id="shiftAccountsErr"`,
+		`id="btnAddShiftAccounts"`, `>Shift 扫描<`, `>名称</th>`, `>UID</th>`,
+		`>ID</th>`, `>积分</th>`, `>令牌</th>`, `>池内状态</th>`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Fatalf("index.html 缺少 %s", want)
+		}
+	}
+	for _, want := range []string{
+		"async function loadShiftAccounts", "function renderShiftAccounts",
+		"async function addSelectedShiftAccounts", "shiftSelected",
+		"api('shift_borrow/accounts')", "api('shift_borrow/accounts', { method: 'POST'",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js 缺少 %s", want)
+		}
+	}
+}
+
+// 覆盖矩阵 UI-SB-06：扫描表渲染名称/id/积分/状态，勾选态可见，令牌不进 DOM。
+// 编号 UI-SB-06 | 场景 表格渲染+脱敏 | 输入 node 执行 renderShiftAccounts |
+// 预期 昵称/uid 前缀/id 前缀/积分/借用中可见，SECRET_AT 不出现，勾选行 checked | 实际 node 断言 | 覆盖目标 前端不碰令牌
+func TestAppJSRenderShiftAccounts(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync(process.argv[2],'utf8');
+const start=src.indexOf('function shiftTokenText('), end=src.indexOf('\n/* ── 顶部动作');
+assert.ok(start>=0&&end>start,'render helpers not found');
+const body={innerHTML:'',querySelectorAll:()=>[]};
+const note={textContent:''};
+const ctx={String,Number,Math,Date,Object,Array,JSON,RegExp,console,
+ $:id=>id==='shiftAccountsBody'?body:(id==='shiftAccountsNote'?note:null),
+ esc:s=>String(s==null?'':s), fmtCredit:n=>String(n),
+ toast:()=>{}, shiftAccounts:[
+  {uid:'uid-12345678',id:'aid-98765432',nickname:'海梅',phone:'181****6517',credits:88,credits_total:100,token_status:'ready',in_pool:true,virtual:true,borrowed:true},
+  {uid:'uid-ffffffff',id:'aid-00000000',nickname:'呦',credits:null,token_status:'expired',in_pool:false,virtual:false,borrowed:false}
+ ], shiftSelected:new Set(['uid-12345678'])};
+vm.createContext(ctx);
+vm.runInContext(src.slice(start,end)+'\nthis.renderShiftAccounts=renderShiftAccounts;',ctx);
+ctx.renderShiftAccounts();
+const h=body.innerHTML;
+assert.ok(h.includes('海梅'),'nickname: '+h);
+assert.ok(h.includes('uid-1234'),'uid prefix: '+h);
+assert.ok(h.includes('aid-9876'),'id prefix: '+h);
+assert.ok(h.includes('88/100'),'credits: '+h);
+assert.ok(h.includes('借用中'),'pool status: '+h);
+assert.ok(/checked/.test(h),'selected checkbox: '+h);
+assert.ok(h.includes('已过期'),'expired token: '+h);
+assert.ok(!h.includes('SECRET_AT'),'token must not render');
+console.log('shift scan render passed');`
+	path := filepath.Join(t.TempDir(), "shift-scan-render.cjs")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, path, "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+}
