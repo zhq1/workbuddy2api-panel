@@ -514,7 +514,12 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		sticky = p.cfg.StickyCount()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":           p.cfg.Version,
+		"version": p.cfg.Version,
+		// ui_version 是当前 app.js 的内容指纹。HTML 里的 <script src="app.js?v=..."> 在
+		// 进程启动时注入同一个指纹。浏览器页面开着不刷新时脚本还是旧版，轮询只换数据
+		// 不换脚本 ⇒ 新字段（如账户池借用标签）永远看不到。前端拿这个值与自身脚本的
+		// ?v= 比对，漂移就提示刷新。fingerprint 读的是 embed 内存字节，零磁盘 IO。
+		"ui_version":        fingerprint(appJS),
 		"poll_interval_sec": p.cfg.PollIntervalSec,
 		"update":            p.updateSnapshot(),
 		"uptime_sec":        int(time.Since(p.started).Seconds()),
