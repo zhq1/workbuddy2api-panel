@@ -2702,6 +2702,10 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
               <b>面板不持有可刷新凭据，借用号的刷新请求恒为 0</b>，也不把借来的令牌写进 <code>auths/</code>。
               Shift 找不到该 uid 时自动回退面板自有账号，原有添加账号流程不变。<br>
               借用期间如需换令牌，请到 Shift 续期/重登，面板下一轮扫描自动跟上。<br>
+              <b>令牌过期自动停借</b>：读取 Shift 的 <code>expiresAt</code>，令牌到期（含 30 秒提前量）立即回退自有凭据，
+              绝不把过期 AT 注入请求。5 秒一次 stat 探测文件是否变化，内容没变就不读盘；到期判定走内存缓存，零磁盘 I/O。<br>
+              <b>官方客户端占用冻结会继承</b>：Shift 归属 <code>official_client</code> 的号与本机客户端检测、人工标记同为「冻结」，
+              退出选号并跳过全部上游任务，账户池账号行有对应标签。<br>
               <b>本区块所有开关改完都要重启生效</b>（借用态与冻结态不做半更新）。
             </div>
             <div class="switch"><span class="lb">启用 Shift 凭据只读借用（默认开启）</span>
@@ -2728,6 +2732,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
                 <span class="hint">归属文件用于「官方客户端占用」冻结；映射文件只做 accountId→uid。两文件都只读，留空用默认路径。</span></label>
             </div>
             <div class="hint" id="shiftBorrowStatus" style="margin-top:8px">运行状态：—</div>
+            <div class="hint" style="margin-top:6px">下方「恢复默认值」会把全部设置项（含本区块）回填为程序预设值；访问密钥与监听地址保留当前值，避免把自己关在门外。</div>
           </div>
         </div>
 
@@ -2914,6 +2919,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <div class="savebar">
           <span class="grow"></span>
           <span class="restart-note" id="cfgNote"></span>
+          <button type="button" id="btnCfgRestoreDefaults" title="把所有设置项回填到程序预设的默认值；访问密钥与监听地址保留现值，避免把自己关在门外。回填后仍需点「保存配置」才写盘。">恢复默认值</button>
           <button type="button" id="btnCfgReload">放弃修改</button>
           <button type="submit" class="primary" id="btnCfgSave">保存配置</button>
         </div>

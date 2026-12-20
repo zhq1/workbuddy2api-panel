@@ -668,12 +668,21 @@ func main() {
 		OfficialHoldEnabled:  cfg.Pool.OfficialHold.Enabled,
 		DesktopDetectEnabled: cfg.Pool.DesktopDetect.Enabled,
 		ShiftBorrowStats:     shiftBorrow.Stats,
-		ReattachShiftDir:     resolveShiftDir(cfg),
-		OnAccountAdded:       addedHold.onAccountAdded,
-		APIKey:               cfg.APIKey,
-		RedisMode:            redisMode,
-		StickyCount:          sessCount,
-		RescueToday:          server.RescueToday,
+		// 预设默认值（只读）：与 FillMissingConfigKeys 同一口径，供面板「恢复默认值」按钮回填。
+		LoadDefaults: func() map[string]any {
+			m, err := defaultConfigMap()
+			if err != nil {
+				log.Printf("WARN: 生成预设默认配置失败: %v", err)
+				return map[string]any{}
+			}
+			return m
+		},
+		ReattachShiftDir: resolveShiftDir(cfg),
+		OnAccountAdded:   addedHold.onAccountAdded,
+		APIKey:           cfg.APIKey,
+		RedisMode:        redisMode,
+		StickyCount:      sessCount,
+		RescueToday:      server.RescueToday,
 		// 一键解除 11140 连坐暂停（gate 在 gateway Handler 里，面板只拿闭包）。
 		ReleaseRestriction: func() map[string]string {
 			if gw == nil {

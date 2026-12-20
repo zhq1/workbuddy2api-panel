@@ -733,8 +733,9 @@ function accStateOf(s) {
   const st = s.auth_state || '';
   if (st && st !== 'ok') return st;
   // 官方客户端占用冻结优先于 paused 展示（更强：选号 + 全部自动任务都停）。
-  // desktop_held=客户端登录自动检测，official_held=手动标记，两者同归此类。
-  if (s.official_held || s.desktop_held) return 'official_held';
+  // desktop_held=客户端登录自动检测，official_held=手动标记，shift_held=Shift
+  // 归属官方客户端（借用策略继承同一冻结语义），三者同归此类。
+  if (s.official_held || s.desktop_held || s.shift_held) return 'official_held';
   if (s.paused) return 'paused';
   return st;
 }
@@ -886,6 +887,7 @@ function renderAccounts(list) {
     }
     // 官方客户端占用冻结：比暂停更强——选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全停。
     // desktop_held=客户端在线自动冻结（不可人工解除），official_held=手动标记。
+    else if (s.shift_held) { cls = 'off held'; tag = '<span class="tag warn">Shift 归属官方客户端 · 自动冻结</span>'; }
     else if (s.desktop_held) { cls = 'off held'; tag = '<span class="tag warn">官方客户端使用中 · 自动冻结</span>'; }
     else if (s.official_held) {
       cls = 'off held';
@@ -975,17 +977,23 @@ function renderAccounts(list) {
         '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)
         + (c.win_tokens ? '（本窗口 ' + c.win_tokens + ' tok）' : '')).join('\n');
     }
+    // Shift 凭据只读借用：借用中但未因官方占用冻结的号，单独打标签让账户池
+    // 前端可见「这个号在用 Shift 的 AT、网关零刷新请求」。冻结号上面的标签
+    // 已优先显示冻结原因，不叠加借用标签避免一行两个 tag 喧宾夺主。
+    if (!cls && s.shift_borrowed && !s.shift_held) {
+      tag = '<span class="tag" title="只读借用 Shift 当前访问令牌发请求；网关不持有可刷新凭据，借用号刷新请求恒为 0">借用 Shift AT</span>';
+    }
     const frozen = s.disabled || cool > 0;
     // 官方客户端占用号：网关已冻结该号全部上游操作（canTouch=false）。前端必须同步
     // 禁用签到/余额/任务/探活——这些按钮点了后端统一回 423，等于白点；更糟的是用户
     // 会反复点、以为「怎么又不生效」。禁用它们，并把原因写进 title。
     // 注意：停「选号」的暂停/解冻按钮不在此列——它们不动上游，且「解除占用」必须留着。
     const revokeOn = !!s.revoke_blocked;
-    const held = s.official_held || s.desktop_held || revokeOn;
+    const held = s.official_held || s.desktop_held || s.shift_held || revokeOn;
     const heldDis = held ? ' disabled' : '';
     const heldTitle = revokeOn
       ? ' title="revoke 已停刷：重登并接回 profile 后再试"'
-      : ' title="官方客户端占用中：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
+      : ' title="官方客户端占用中（含 Shift 归属 official_client）：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
     // 无个人成长体系的账号（企业版 / 静态 API Key）：签到与成长任务端点在上游对自己
     // 恒失败，按钮点了只会报错，故不渲染；「额度」按钮走企业口径端点照常可用。
     const personal = !(s.enterprise || s.api_key);
@@ -1036,8 +1044,8 @@ function renderAccounts(list) {
         // 官方占用冻结：official_held=手动标记（可解除）；desktop_held=客户端在线
         // 自动冻结（人工无权解除，退出客户端/切号自动恢复）。占用期间不暴露
         // pause/resume，避免用暂停冒充解除。
-        (s.desktop_held
-                ? '<button class="xs ghost" disabled title="官方客户端在线，自动冻结中；退出客户端或切换账号后自动恢复">自动冻结中</button>'
+        ((s.desktop_held || s.shift_held)
+                ? '<button class="xs ghost" disabled title="' + (s.shift_held ? 'Shift 归属官方客户端，自动冻结中；Shift 侧转交回 web2api 后自动恢复' : '官方客户端在线，自动冻结中；退出客户端或切换账号后自动恢复') + '">自动冻结中</button>'
                 : s.official_held ? (holdOn
                 ? '<button class="xs warn" data-a="unhold" data-u="' + esc(s.uid) + '" title="解除官方占用：恢复选号与全部自动任务">解除</button>'
                 : '<button class="xs ghost" disabled title="官方占用冻结功能未启用">占用中</button>')
@@ -1047,7 +1055,7 @@ function renderAccounts(list) {
         // 独立槽位：revoke 号给「接回」；其余未占用号可一键标记。
         (revokeOn
                 ? '<button class="xs warn" data-a="reattach" data-u="' + esc(s.uid) + '" title="重登后把新 RT 代次写回 Shift profile（自动备份），并清除 revoke 停刷标记">接回</button>'
-                : (holdOn && !s.official_held && !s.desktop_held
+                : (holdOn && !s.official_held && !s.desktop_held && !s.shift_held
                 ? '<button class="xs ghost" data-a="hold" data-u="' + esc(s.uid) + '" title="标记该号正被 WorkBuddy 官方客户端使用：立即冻结选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描">标记占用</button>'
                 : '')),
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>'),
@@ -1278,11 +1286,12 @@ function renderOfficialHoldBadge(d) {
   if (!ohBadge) return;
   const manual = Number(d.official_held) || 0;
   const auto = Number(d.desktop_held) || 0;
-  const total = d.held_total != null ? (Number(d.held_total) || 0) : (manual + auto);
+  const shift = Number(d.shift_held) || 0;
+  const total = d.held_total != null ? (Number(d.held_total) || 0) : (manual + auto + shift);
   const autoOn = typeof desktopDetectEnabled !== 'undefined' && desktopDetectEnabled === true;
   ohBadge.className = 'tag ' + (officialHoldEnabled || autoOn ? 'warn' : 'off');
   ohBadge.textContent = (officialHoldEnabled || autoOn)
-    ? '官方占用冻结：已启用 · ' + total + ' 个占用（自动 ' + auto + ' / 手动 ' + manual + '）'
+    ? '官方占用冻结：已启用 · ' + total + ' 个占用（自动 ' + auto + ' / 手动 ' + manual + ' / Shift ' + shift + '）'
     : '官方占用冻结：未启用（需在 config.json 设 pool.official_hold.enabled 或 desktop_detect.enabled=true）';
   ohBadge.title = autoOn
     ? '客户端在线且认证 uid 命中即自动冻结，退出客户端/切号自动恢复（不可人工解除）；也可在账号行手动「标记/解除」。'
@@ -1740,9 +1749,9 @@ if (usStatsEl && typeof usStatsEl.addEventListener === 'function') {
    逐号打已有的单号接口——不新增批量端点，也不改调度器。签到跳过企业版/静态 Key
    与已禁用号：它们的签到端点注定 4xx，统计里不该算失败。 */
 const GROUP_ACT = {
-  checkin: { verb: '签到', ok: s => !s.enterprise && !s.api_key && !s.disabled && !s.official_held && !s.desktop_held },
-  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held },
-  resume: { verb: '恢复选号', ok: s => s.paused && !s.official_held && !s.desktop_held },
+  checkin: { verb: '签到', ok: s => !s.enterprise && !s.api_key && !s.disabled && !s.official_held && !s.desktop_held && !s.shift_held },
+  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held && !s.shift_held },
+  resume: { verb: '恢复选号', ok: s => s.paused && !s.official_held && !s.desktop_held && !s.shift_held },
 };
 if ($('accGroupActions')) {
   $('accGroupActions').addEventListener('click', async ev => {
@@ -1788,8 +1797,8 @@ if ($('accGroupActions')) {
    组内批量同思路）。顺序执行、失败逐个记名；两种动作都影响在线请求，先确认再动手。
    作用域 = accSel（跨筛选保留的勾选集合），与「组内批量」按当前视图取目标不同。 */
 const SEL_ACT = {
-  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held },
-  resume: { verb: '恢复选号', ok: s => s.paused && !s.disabled && !s.official_held && !s.desktop_held },
+  pause: { verb: '暂停选号', ok: s => !s.paused && !s.disabled && !s.official_held && !s.desktop_held && !s.shift_held },
+  resume: { verb: '恢复选号', ok: s => s.paused && !s.disabled && !s.official_held && !s.desktop_held && !s.shift_held },
 };
 
 async function runSelBatch(actKey, targets, question) {
@@ -2914,9 +2923,56 @@ function put(obj, path, val) {
   o[path[path.length - 1]] = val;
 }
 
+// 程序预设默认值（GET /panel/api/config/defaults，只读）；加载失败时为 null，
+// 「恢复默认值」按钮会提示重试而不静默写错值。
+let cfgDefaults = null;
+// 恢复默认值时必须保留的外围字段：改了会把自己关在门外 / 丢账号数据。
+// api_key=空会让网关变成无鉴权公开服务；listen 改回 127.0.0.1 可能断掉远程面板；
+// auth_dir/state_file 改默认值会让现有账号与状态整池消失。
+const RESTORE_KEEP = new Set(['api_key', 'listen']);
+
+// 把预设默认值写进表单（只改 DOM，不写盘）；返回回填字段数。
+// 只覆盖 CFG_MAP 里存在的字段：用户手写/老版本的未知键不在表单里，collectConfig
+// 也不会动它们（深合并保留），天然安全。受环境变量托管的字段保持禁用不动。
+function applyConfigDefaults(defaults) {
+  const f = $('cfgForm');
+  let n = 0;
+  for (const [name, path] of Object.entries(CFG_MAP)) {
+    if (RESTORE_KEEP.has(name)) continue;
+    const el = f.elements[name];
+    if (!el || el.disabled) continue;
+    const v = dig(defaults, path);
+    if (v === undefined) continue;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (Array.isArray(v)) el.value = v.join(', ');
+    else if (v && typeof v === 'object') el.value = Object.entries(v).map(([k, x]) => k + '=' + x).join('\n');
+    else el.value = v == null ? '' : v;
+    n++;
+  }
+  // 三选一单选组由 thinking 的两个键推导，CFG_MAP 只含 thinking.enabled。
+  const mode = thinkingModeOf(defaults && defaults.thinking);
+  try {
+    for (const r of f.querySelectorAll('input[name="thinking_mode"]')) r.checked = r.value === mode;
+  } catch (e) { /* DOM 桩无 NodeList 迭代器 */ }
+  markDurationFields();
+  refreshEffortDowngradeNote();
+  return n;
+}
+
+async function restoreConfigDefaults() {
+  if (!confirm('把全部设置项恢复为程序预设默认值？\n\n访问密钥与监听地址保留当前值；回填后需点「保存配置」才写盘。')) return;
+  try {
+    if (!cfgDefaults) cfgDefaults = (await api('config/defaults')).config || {};
+    const n = applyConfigDefaults(cfgDefaults);
+    toast('已回填 ' + n + ' 项预设默认值，请检查后点「保存配置」', 'ok');
+    $('cfgNote').textContent = '已填入预设默认值（尚未写盘）';
+  } catch (e) { toast('恢复默认值失败：' + e.message, 'err'); }
+}
+
 async function loadConfig() {
   try {
-    const d = await api('config');
+    const [d, def] = await Promise.all([api('config'), api('config/defaults').catch(() => null)]);
+    if (def && def.config) cfgDefaults = def.config;
     cfgLoaded = d.config;
     $('cfgPath').textContent = d.path || '';
     const f = $('cfgForm');
@@ -2964,7 +3020,9 @@ async function refreshShiftBorrowStatus() {
     const parts = [
       '借用 ' + (d.borrowed || 0) + ' 个',
       '冻结 ' + (d.frozen || 0) + ' 个',
+      '过期跳过 ' + (d.expired || 0) + ' 个',
       '回退 ' + (d.fallback || 0) + ' 个',
+      '本轮读盘 ' + (d.files_read || 0) + ' 次',
       '最近扫描 ' + (d.last_scan || '—'),
     ];
     if (d.last_error) parts.push('上次错误：' + d.last_error);
@@ -3088,6 +3146,7 @@ $('btnEye').onclick = () => {
   $('btnEye').textContent = show ? '隐藏' : '显示';
 };
 $('btnCfgReload').onclick = loadConfig;
+if ($('btnCfgRestoreDefaults')) $('btnCfgRestoreDefaults').onclick = restoreConfigDefaults;
 // cfgRealmFilter 配置页分域切换：all 显示全部；cn/global 仅显示该域专属字段
 // （data-realm 标记）。共享配置（无 data-realm）始终显示。保存时仍回传整份配置，
 // 故切换仅控制可见性、不丢字段。域名 base 等各域独立配置由此分开关，与账号池
@@ -6699,7 +6758,7 @@ async function loadBalance() {
         // 但要让读者知道「之后不再更新」的原因，否则会把断更误读成没在用。
         const mark = !a ? ''
           : a.disabled ? '<span class="tag bad" style="margin-left:6px">' + esc(disabledKind(a.reason).label) + '</span>'
-          : (a.official_held || a.desktop_held) ? '<span class="tag warn" style="margin-left:6px">官方占用</span>'
+          : (a.official_held || a.desktop_held || a.shift_held) ? '<span class="tag warn" style="margin-left:6px">官方占用</span>'
           : a.paused ? '<span class="tag warn" style="margin-left:6px">暂停选号</span>'
           : '';
         const nm = s.name || s.uid.slice(0, 8);

@@ -9,6 +9,8 @@
 // 宁可停掉全部主动任务，也不在未知状态下续期。
 package pool
 
+import "sort"
+
 // SetHoldReady 设置冻结判定就绪状态。仅服务器装配路径调用；库/测试用默认值 true。
 func (p *Pool) SetHoldReady(ready bool) { p.holdReady.Store(ready) }
 
@@ -48,9 +50,60 @@ func (p *Pool) ShiftHeld(uid string) bool {
 	return false
 }
 
+// SetShiftBorrowed 由 Shift 借用扫描器置位/清除「正在借用 Shift AT」。
+// 纯内存运行态，不落盘、不标脏；幂等。用于面板账号行实时展示借用来源。
+func (p *Pool) SetShiftBorrowed(uid string, borrowed bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.shiftBorrowed == borrowed {
+		return false
+	}
+	e.shiftBorrowed = borrowed
+	return true
+}
+
+// ShiftBorrowed 报告该 uid 当前是否正在借用 Shift AT。
+func (p *Pool) ShiftBorrowed(uid string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if e, ok := p.byUID[uid]; ok {
+		return e.shiftBorrowed
+	}
+	return false
+}
+
 // CanTouch 判断是否可以对该 uid 发起任何上游操作（含只读查询与探针）。
 // 冻结判定未就绪时一律拒绝；就绪后冻结号拒绝。这是所有入口守卫的统一判据，
 // 禁止各调用方自行只判 Held 而漏掉 HoldReady。
 func (p *Pool) CanTouch(uid string) bool {
 	return p.holdReady.Load() && !p.Held(uid)
+}
+
+// ShiftHeldUIDs 返回当前因 Shift 归属官方客户端被冻结的 uid（排序稳定，面板徽标用）。
+func (p *Pool) ShiftHeldUIDs() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := []string{}
+	for uid, e := range p.byUID {
+		if e.shiftHeld {
+			out = append(out, uid)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ShiftBorrowedUIDs 返回当前正在借用 Shift AT 的 uid（排序稳定，面板徽标用）。
+func (p *Pool) ShiftBorrowedUIDs() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := []string{}
+	for uid, e := range p.byUID {
+		if e.shiftBorrowed {
+			out = append(out, uid)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

@@ -209,7 +209,10 @@ type Status struct {
 	// ShiftHeld Shift 借用策略的冻结：该 uid 在 Shift 归属记录里归官方客户端时置位，
 	// 效果与 DesktopHeld 相同（退出选号 + 跳过全部上游操作），纯内存不持久化。
 	// 由 Shift 借用扫描器单一控制；策略关闭或归属解除时自动清除。
-	ShiftHeld       bool      `json:"shift_held,omitempty"`
+	ShiftHeld bool `json:"shift_held,omitempty"`
+	// ShiftBorrowed 该号当前正在借用 Shift 的访问令牌（只读策略运行态，不持久化）。
+	// 面板账号行据此显示「借用 Shift AT」标签，让账户池前端能看见策略真实生效。
+	ShiftBorrowed   bool      `json:"shift_borrowed,omitempty"`
 	Group           string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
 	Remark          string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
 	SuccessCount    int64     `json:"success_count,omitempty"`
@@ -368,6 +371,9 @@ type entry struct {
 	// shiftHeld Shift 借用策略冻结（Shift 归属 official_client）：纯内存、不落盘，
 	// 与 officialHeld/desktopHeld 正交，任一为真即退出选号 + 跳过全部上游任务。
 	shiftHeld bool
+	// shiftBorrowed 正在借用 Shift AT（纯运行态，不落盘）。与 shiftHeld 正交：
+	// 借用中但 Shift 归属为 shift/web2api 时不冻结；面板账号行据此展示借用来源。
+	shiftBorrowed bool
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group string
