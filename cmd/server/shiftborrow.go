@@ -90,20 +90,22 @@ type shiftBorrower struct {
 	mu    sync.RWMutex
 	stats shiftBorrowStats
 
-	// 缓存：账号库、归属、Shift 自身鉴权失败证据（error.log / gateway-rejections /
-	// refresh-audit）。任何一份 stat 指纹变化才重新 ReadFile+Unmarshal。
-	cacheMu  sync.Mutex
-	accSig   shiftFileSig
-	accRows  map[string]shiftAccountRow
-	accOrder []string // accounts.json 数组顺序（error.log 的 account=N 是 1-based 下标）
-	accErr   error
-	ownSig   shiftFileSig
-	lnkSig   shiftFileSig
-	owners   map[string]shiftOwnerRecord
-	errSig   shiftFileSig
-	gwSig    shiftFileSig
-	audSig   shiftFileSig
-	evidence shiftAuthEvidence
+	// cacheMu 保护 Shift 侧文件解析缓存。
+	// manifestMu 保护借用槽位清单（shift_borrow_accounts.json）的读-改-写，
+	// 避免「面板移除」与扫描器重建虚拟槽位交错导致被移除的号又复活。
+	manifestMu sync.Mutex
+	cacheMu    sync.Mutex
+	accSig     shiftFileSig
+	accRows    map[string]shiftAccountRow
+	accOrder   []string // accounts.json 数组顺序（error.log 的 account=N 是 1-based 下标）
+	accErr     error
+	ownSig     shiftFileSig
+	lnkSig     shiftFileSig
+	owners     map[string]shiftOwnerRecord
+	errSig     shiftFileSig
+	gwSig      shiftFileSig
+	audSig     shiftFileSig
+	evidence   shiftAuthEvidence
 }
 
 // shiftAuthEvidence 是 Shift 自身记录里「当前访问令牌已被上游 401 鉴权拒绝」的证据。
@@ -440,7 +442,10 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 			return map[string]any{"ok": false, "error": "Shift 账号库中找不到这些 uid：" + strings.Join(unknown, ", ")}
 		}
 	}
-	if err := b.saveManifest(want); err != nil {
+	b.manifestMu.Lock()
+	err = b.saveManifest(want)
+	b.manifestMu.Unlock()
+	if err != nil {
 		return map[string]any{"ok": false, "error": "保存借用槽位清单失败：" + err.Error()}
 	}
 	b.scanOnce() // 立即借用，用户点完就能在池里看到状态
@@ -452,6 +457,37 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 		res["revoked"] = revokedUIDs
 	}
 	return res
+}
+
+// RemoveVirtualAccount 把 uid 从借用槽位清单移除（面板「移除账号」调用）。
+// 只改面板自己的 data/shift_borrow_accounts.json，绝不触碰 Shift 目录；
+// 同时清掉内存借用态。清单改写与扫描器重建互斥，下一轮扫描不会再把该号加回池。
+func (b *shiftBorrower) RemoveVirtualAccount(uid string) map[string]any {
+	uid = strings.TrimSpace(uid)
+	if b == nil || b.cfg == nil || uid == "" {
+		return map[string]any{"ok": false, "removed": false}
+	}
+	b.manifestMu.Lock()
+	defer b.manifestMu.Unlock()
+	want := b.loadManifest()
+	if !want[uid] {
+		return map[string]any{"ok": true, "removed": false}
+	}
+	delete(want, uid)
+	if err := b.saveManifest(want); err != nil {
+		return map[string]any{"ok": false, "removed": false, "error": err.Error()}
+	}
+	if b.pool != nil {
+		// 这里不走 clearBorrow：它打印的是「账号库无有效令牌」语义，移除场景会误导。
+		if a := b.pool.AuthByUID(uid); a != nil {
+			a.ClearBorrowedAccessToken()
+		}
+		b.pool.SetShiftBorrowed(uid, false)
+		b.pool.SetShiftHeld(uid, false)
+		b.pool.SetShiftState(uid, "")
+	}
+	log.Printf("Shift 借用 %s：已从借用槽位清单移除（仅写面板 data 清单，未触碰 Shift 目录）", uid)
+	return map[string]any{"ok": true, "removed": true}
 }
 
 // manifestPath 借用槽位清单与 state.json 同目录，随数据目录一起持久化。
@@ -509,10 +545,14 @@ func (b *shiftBorrower) saveManifest(want map[string]bool) error {
 
 // ensureVirtualAccounts 每轮扫描都按清单对齐借用槽位：
 // 覆盖启动恢复（state.json 里只有占位 Auth）、热重载后重建、取消勾选后移除。
+// 全程持 manifestMu：与面板「移除账号」的清单改写互斥，避免把刚移除的 uid
+// 按旧清单又加回池里。
 func (b *shiftBorrower) ensureVirtualAccounts(rows map[string]shiftAccountRow) {
 	if b == nil || b.cfg == nil || b.pool == nil || !b.cfg.Pool.ShiftBorrow.Enabled {
 		return
 	}
+	b.manifestMu.Lock()
+	defer b.manifestMu.Unlock()
 	want := b.loadManifest()
 	for _, st := range b.pool.List() {
 		a := b.pool.AuthByUID(st.UID)

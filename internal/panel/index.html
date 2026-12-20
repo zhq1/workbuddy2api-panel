@@ -1894,6 +1894,9 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           <div class="switch"><span class="lb">Shift 归属官方客户端时冻结该号</span>
             <input type="checkbox" name="shift_borrow_freeze_on_official_owner" form="cfgForm">
             <span class="hint">默认开启。读到 <code>credential-owner.json</code> 里 owner 为 <code>official_client</code> 时，该号退出选号并跳过全部上游操作。</span></div>
+          <div class="switch"><span class="lb">借用号出站身份对齐 Shift（macOS 形态）</span>
+            <input type="checkbox" name="shift_borrow_align_client_identity" form="cfgForm">
+            <span class="hint">默认开启，<b>仅「启用 Shift 凭据只读借用」开启时生效</b>；借用总开关关闭时本项完全不生效、出站头与旧版一致。开启后，正在借用 Shift AT 的号出站改用 macOS 指纹：<code>X-Client-Platform: macos</code>、macOS 浏览器 UA（签到族）、不注入网关全局/文件的 <code>X-Device-Token</code>，避免同一枚 AT 以 Windows 桌面端身份出现被上游判为多处使用。</span></div>
           <div class="grid2">
             <label class="fld"><span class="lb">Shift 配置目录覆盖</span>
               <input name="shift_borrow_shift_dir" form="cfgForm" placeholder="留空 = ~/.workbuddy-shift">

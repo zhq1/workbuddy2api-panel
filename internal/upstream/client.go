@@ -1145,6 +1145,12 @@ type Client struct {
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
 
+	// ShiftBorrowAlign Shift 借用指纹对齐开关：仅当 Shift 只读借用已启用且本项开启时由
+	// main 置 true。开启后，当前持有借用 AT 的账号（auth.BorrowedAccessTokenValue() != ""）
+	// 出站改用 macOS/Shift 形态指纹（X-Client-Platform=macos、macOS 浏览器 UA、
+	// 不注入网关全局/文件的 X-Device-Token）。未借用账号与关闭借用时路径完全不变。
+	ShiftBorrowAlign bool
+
 	ChatBaseCN    string
 	BillingBaseCN string
 	// BillingFallbackCN CN billing 域的备用主机序列，顺序即重试顺序；空 = 不做换域

@@ -151,8 +151,25 @@ func (c *Client) injectClientIdentityHeaders(req *http.Request, a *auth.Auth) {
 		return
 	}
 	req.Header.Set("X-Client-Version", c.clientVersion(a))
-	req.Header.Set("X-Client-Platform", defaultClientIdentityPlatform)
+	req.Header.Set("X-Client-Platform", c.clientIdentityPlatform(a))
 	req.Header.Set("X-Client-Product", clientIdentityProductFor(a))
+}
+
+// shiftBorrowAligned 报告本次出站是否应使用 Shift 对齐指纹：
+// 仅当 main 打开 ShiftBorrowAlign（= 借用总开关开启且 align_client_identity 开启）
+// 且该账号此刻确实在用借来的 Shift AT。关闭借用/关闭对齐/自有凭据号一律 false，
+// 出站头与引入本功能前逐字节一致。
+func (c *Client) shiftBorrowAligned(a *auth.Auth) bool {
+	return c != nil && c.ShiftBorrowAlign && a != nil && a.BorrowedAccessTokenValue() != ""
+}
+
+// clientIdentityPlatform 返回 X-Client-Platform 取值：借用对齐号走 Shift 所在的
+// macOS 客户端形态，其余保持官方 Windows 桌面端默认值。
+func (c *Client) clientIdentityPlatform(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return "macos"
+	}
+	return defaultClientIdentityPlatform
 }
 
 // clientIdentityProductFor X-Client-Product 取值：国际版取小写 slug，其余（含 nil
@@ -325,7 +342,12 @@ func (c *Client) checkinUA(a *auth.Auth) string {
 	}
 	ver := c.clientVersion(a)
 	const suffix = " Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
-	const head = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+	head := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+	// Shift 借用对齐号：Shift 运行在 macOS，UA 的平台段同步对齐为 macOS 形态，
+	// 避免同一枚借用 AT 在签到/计费族暴露 Windows 客户端身份。
+	if c.shiftBorrowAligned(a) {
+		head = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+	}
 	if c.globalOn(a) {
 		return head + "WorkBuddyAI/" + ver + " workbuddy-ai/" + ver + suffix
 	}
@@ -338,6 +360,12 @@ func (c *Client) checkinUA(a *auth.Auth) string {
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	if a != nil && a.DeviceToken != "" {
 		return a.DeviceToken
+	}
+	// Shift 借用对齐号：网关全局/文件里的 X-Device-Token 属于另一台桌面设备
+	// （Windows 桌面端 Turing SDK 产物），与 Shift 这枚 AT 的会话不同源，注入反而
+	// 制造「同令牌多设备」特征；对齐模式下只保留账号级 token（借用槽位恒空 → 不注入）。
+	if c.shiftBorrowAligned(a) {
+		return ""
 	}
 	if c != nil && c.DeviceToken != "" {
 		return c.DeviceToken
@@ -472,12 +500,12 @@ func acceptLanguageFor(a *auth.Auth) string {
 // X-Userinfo）。三个头都是**按账号形态条件发送**，不是常量——官方客户端的
 // runIdentityHeaders()（cli 5.8.4 模块 30876 反编译）等价于：
 //
-//   有 uid           → X-User-Id = uid
-//   有 enterpriseId  → X-Enterprise-Id = enterpriseId
-//   有 auth.method   → X-Auth-Method = method（= JWT 的 token_source 声明）
-//   有 idSource      → X-Id-Source = idSource
-//   有 uid 且 (enterpriseId 或 idSource 或 method 任一存在) →
-//       X-Userinfo = base64(JSON{uin, owner_uin?, id_source?, token_source?})
+//	有 uid           → X-User-Id = uid
+//	有 enterpriseId  → X-Enterprise-Id = enterpriseId
+//	有 auth.method   → X-Auth-Method = method（= JWT 的 token_source 声明）
+//	有 idSource      → X-Id-Source = idSource
+//	有 uid 且 (enterpriseId 或 idSource 或 method 任一存在) →
+//	    X-Userinfo = base64(JSON{uin, owner_uin?, id_source?, token_source?})
 //
 // X-Userinfo 的三段都是**条件拼接**：缺哪个字段就不出现在 JSON 里，而不是写空串。
 // 个人号三个维度全缺——实测国际版个人账号的出站头里这三头都不存在，故本函数对纯
@@ -551,7 +579,7 @@ func (c *Client) injectCodeBuddyRequest(req *http.Request) {
 type ChatMeta struct {
 	// Model 本轮实际请求的网关模型名（已映射后的名字，可带 realm 前缀）。
 	// 只用于网关侧策略（按模型的首字节超时），不注入任何请求头——上游不认识它。
-	Model string
+	Model          string
 	ConversationID string // X-Conversation-ID：body 提取的入站值，空则不发（透传优先，不伪造）
 	// CacheKeyID prompt_cache_key 的会话段来源（网关派生的粘性会话键 sessKey）。
 	// 与 ConversationID 分开：头是「客户端声明的会话」，缓存槽是「网关认的同一会话」——

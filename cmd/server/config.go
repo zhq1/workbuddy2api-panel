@@ -789,6 +789,13 @@ type Config struct {
 			// 缺省 true。冻结后该 uid 的全部上游操作停手（选号/任务/面板按钮），
 			// 与现有 desktop_detect 的冻结效果一致。关闭后只借用不冻结。
 			FreezeOnOfficialOwner bool `json:"freeze_on_official_owner"`
+			// AlignClientIdentity 借用号出站身份对齐 Shift 客户端，缺省 true。
+			// 仅当 Enabled=true 时生效（借用总开关关闭时本项完全不参与，行为零变化）：
+			// 正在借用 Shift AT 的账号出站统一走 macOS 形态——X-Client-Platform=macos、
+			// macOS 浏览器 UA（签到族）、不注入网关全局/文件的 X-Device-Token（那是
+			// Windows 桌面端的 Turing token，不属于 Shift 这枚令牌的会话）。
+			// 目的：同一枚 AT 被上游看到时客户端形态一致，降低被判定「多处/异常客户端使用」的风控概率。
+			AlignClientIdentity bool `json:"align_client_identity"`
 		} `json:"shift_borrow"`
 	} `json:"pool"`
 
@@ -1201,6 +1208,8 @@ func Default() *Config {
 	c.Pool.ShiftBorrow.LinksFile = ""
 	c.Pool.ShiftBorrow.ScanIntervalSeconds = 30
 	c.Pool.ShiftBorrow.FreezeOnOfficialOwner = true
+	// 借用号出站身份对齐 Shift（macos）：只在 Enabled 打开时生效（main 里做与门）。
+	c.Pool.ShiftBorrow.AlignClientIdentity = true
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
