@@ -212,13 +212,16 @@ type Status struct {
 	ShiftHeld bool `json:"shift_held,omitempty"`
 	// ShiftBorrowed 该号当前正在借用 Shift 的访问令牌（只读策略运行态，不持久化）。
 	// 面板账号行据此显示「借用 Shift AT」标签，让账户池前端能看见策略真实生效。
-	ShiftBorrowed   bool      `json:"shift_borrowed,omitempty"`
-	Group           string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
-	Remark          string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
-	SuccessCount    int64     `json:"success_count,omitempty"`
-	ErrTotal        int64     `json:"err_total,omitempty"`
-	LastSuccessTime time.Time `json:"last_success,omitempty"`
-	LastErrTime     time.Time `json:"last_err,omitempty"`
+	ShiftBorrowed bool `json:"shift_borrowed,omitempty"`
+	// ShiftBorrowVirtual 该号是「Shift 借用槽位」：不持有本地凭据，只靠 Shift AT 工作。
+	// 面板据此显示「借用槽位」标签，避免运维误以为这是需重新登录的坏号。
+	ShiftBorrowVirtual bool      `json:"shift_borrow_virtual,omitempty"`
+	Group              string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
+	Remark             string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
+	SuccessCount       int64     `json:"success_count,omitempty"`
+	ErrTotal           int64     `json:"err_total,omitempty"`
+	LastSuccessTime    time.Time `json:"last_success,omitempty"`
+	LastErrTime        time.Time `json:"last_err,omitempty"`
 	// CheckinDone 本地今日已签到（签到成功或上游"今天已签到"幂等拒绝均算）。
 	// global 域账号无签到体系，恒为 false。面板签到按钮据此显示 签到/已签。
 	CheckinDone bool       `json:"checkin_done,omitempty"`

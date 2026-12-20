@@ -670,6 +670,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .dlg .tabs { display: inline-flex; gap: 2px; background: var(--surface-2); border-radius: 9px; padding: 3px; margin-left: 10px; vertical-align: middle; }
 .dlg .tabs .tab { padding: 4px 14px; border-radius: 7px; border: none; background: transparent; color: var(--ink-3); font: 550 12.5px var(--sans); cursor: pointer; }
 .dlg .tabs .tab.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.22); }
+/* 添加账号弹窗多一个「Shift 扫描」表格页，560px 会把四页签挤压换行。 */
+#addVeil .dlg { width: 780px; }
+#addVeil .dlg .tabs .tab { padding: 4px 10px; }
 .tab-panel + .tab-panel { border-top: 1px solid var(--line-soft); margin: 0 -20px; padding: 14px 20px 0; }
 .url {
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
@@ -3160,6 +3163,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <button class="tab on" data-tab="login">浏览器登录</button>
         <button class="tab" data-tab="import">导入 JSON</button>
         <button class="tab" data-tab="apikey">API Key</button>
+        <button class="tab" data-tab="shift">Shift 扫描</button>
       </div>
     </header>
     <div class="body">
@@ -3200,12 +3204,35 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <div id="importDone" class="state ok" hidden></div>
         <div id="importErr" class="state err" hidden></div>
       </div>
+      <!-- Shift 扫描：只展示只读扫描到的脱敏资料；勾选 = 建立借用槽位，不复制令牌。 -->
+      <div id="addTabShift" class="tab-panel" hidden>
+        <div class="hint" style="margin-bottom:8px">
+          下面是本机 Shift <code>accounts.json</code> 的只读扫描结果（不发上游请求、不复制 refresh_token）。
+          勾选后点「添加到账号池」建立借用槽位：面板按 uid 借用 Shift 当前 AT 发请求，刷新请求恒为 0。
+          取消勾选会移除槽位，不影响已有真实凭据账号。
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <button type="button" class="xs" id="btnShiftAccountsScan">重新扫描</button>
+          <span class="hint" id="shiftAccountsNote">扫描：—</span>
+        </div>
+        <div class="tbl-wrap" style="max-height:300px;overflow:auto">
+          <table class="acc">
+            <thead><tr>
+              <th style="width:36px"></th><th>名称</th><th>UID</th><th>ID</th>
+              <th class="num">积分</th><th>令牌</th><th>池内状态</th>
+            </tr></thead>
+            <tbody id="shiftAccountsBody"></tbody>
+          </table>
+        </div>
+        <div id="shiftAccountsErr" class="state err" hidden style="margin-top:8px"></div>
+      </div>
     </div>
     <footer>
       <span class="grow"></span>
       <button id="btnStartLogin" class="primary">获取授权链接</button>
       <button id="btnAddApiKey" hidden class="primary">添加 API Key</button>
       <button id="btnImportCommit" hidden class="primary">确认导入</button>
+      <button id="btnAddShiftAccounts" hidden class="primary">添加到账号池</button>
       <button id="btnCopyUrl" hidden>复制链接</button>
       <button id="btnOpenUrl" class="primary" hidden>在浏览器打开</button>
       <button id="btnCloseAdd">关闭</button>

@@ -3315,6 +3315,10 @@ $('cfgForm').onsubmit = async ev => {
 // 导入预览态的暂存：{files: File[], ready: bool, result?: 预览响应}。
 // 只活到确认导入或关闭弹窗为止；File 对象本身在浏览器里，再次 POST 时重发即可。
 let importPending = null;
+// Shift 扫描标签的只读清单与当前勾选；不保存任何令牌，只存 uid 供入池调用。
+let shiftAccounts = [];
+const shiftSelected = new Set();
+
 function openAdd() {
   $('addVeil').classList.add('on');
   // 重置到登录标签
@@ -3324,6 +3328,10 @@ function openAdd() {
   $('addDone').hidden = true; $('addErr').hidden = true;
   $('importDone').hidden = true; $('importErr').hidden = true;
   $('apiKeyDone').hidden = true; $('apiKeyErr').hidden = true;
+  shiftAccounts = []; shiftSelected.clear();
+  $('shiftAccountsBody').innerHTML = '';
+  $('shiftAccountsNote').textContent = '扫描：—';
+  $('shiftAccountsErr').hidden = true;
   $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true;
   $('addQr').hidden = true; $('addQr').innerHTML = ''; // 上一次的 state 已作废，二维码不留
   $('btnStartLogin').hidden = false; $('btnStartLogin').disabled = false;
@@ -3335,11 +3343,14 @@ function switchAddTab(tab) {
   $('addTabLogin').hidden = tab !== 'login';
   $('addTabImport').hidden = tab !== 'import';
   $('addTabApiKey').hidden = tab !== 'apikey';
+  $('addTabShift').hidden = tab !== 'shift';
   // 页脚按钮随标签切：登录页「获取授权链接」、API Key 页「添加 API Key」、
-  // 导入页「确认导入」（仅预览通过后出现，见 renderImportPreview）。
+  // 导入页「确认导入」（仅预览通过后出现，见 renderImportPreview）、Shift 页「添加到账号池」。
   $('btnAddApiKey').hidden = tab !== 'apikey';
   $('btnStartLogin').hidden = tab !== 'login' || loginState != null;
   $('btnImportCommit').hidden = !(tab === 'import' && importPending && importPending.ready);
+  $('btnAddShiftAccounts').hidden = tab !== 'shift';
+  if (tab === 'shift') void loadShiftAccounts();
 }
 document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
@@ -3447,6 +3458,10 @@ function closeAdd() {
   $('importDone').hidden = true;
   $('importErr').hidden = true;
   $('importFile').value = '';
+  shiftAccounts = []; shiftSelected.clear();
+  $('shiftAccountsBody').innerHTML = '';
+  $('shiftAccountsErr').hidden = true;
+  $('btnAddShiftAccounts').hidden = true;
 }
 $('btnCloseAdd').onclick = closeAdd;
 $('btnStartLogin').onclick = startAddLogin;
@@ -3571,6 +3586,114 @@ function postImport(dryRun) {
       return d;
     });
 }
+
+/* ── 添加账号 / Shift 扫描 ──────────────────────────────────────────
+   扫描结果只含 uid/id/名称/状态，令牌留在服务端借用扫描器里。
+   勾选写入 shiftSelected；「添加到账号池」以整组勾选为准（取消勾选 = 移除槽位）。 */
+async function loadShiftAccounts() {
+  const btn = $('btnShiftAccountsScan');
+  const body = $('shiftAccountsBody');
+  const err = $('shiftAccountsErr');
+  if (!body) return;
+  if (btn) btn.disabled = true;
+  err.hidden = true;
+  body.innerHTML = '<tr><td colspan="7" class="hint">正在读取本机 Shift 账号库…</td></tr>';
+  try {
+    const d = await api('shift_borrow/accounts');
+    shiftAccounts = ((d && d.accounts) || []).filter(a => a && a.uid);
+    // 积分不额外打上游：优先用后端池内快照，未入池的用 overview 缓存补齐。
+    for (const a of shiftAccounts) {
+      const s = accountOf(a.uid);
+      if (s && (a.credits == null || a.credits === 0)) {
+        a.credits = s.credits;
+        a.credits_total = s.credits_total;
+      }
+    }
+    shiftSelected.clear();
+    for (const a of shiftAccounts) if (a.selected || a.in_pool) shiftSelected.add(a.uid);
+    renderShiftAccounts();
+    const note = $('shiftAccountsNote');
+    if (note) note.textContent = '扫描到 ' + shiftAccounts.length + ' 个账号 · 已勾选 ' + shiftSelected.size + ' 个';
+  } catch (e) {
+    shiftAccounts = [];
+    body.innerHTML = '';
+    err.hidden = false;
+    err.textContent = '读取失败：' + (e.message || '后端不支持，请升级服务');
+    const note = $('shiftAccountsNote');
+    if (note) note.textContent = '扫描：失败';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function shiftTokenText(s) {
+  if (s === 'expired') return '<span style="color:var(--warn)">已过期</span>';
+  if (s === 'missing') return '<span style="color:var(--warn)">无令牌</span>';
+  if (s === 'ready') return '<span style="color:var(--ok)">可用</span>';
+  return '—';
+}
+function shiftPoolText(a) {
+  if (!a.in_pool) return '<span class="hint">未入池</span>';
+  const bits = [];
+  if (a.borrowed) bits.push('<span style="color:var(--ok)">借用中</span>');
+  else if (a.virtual) bits.push('借用槽位');
+  else bits.push('自有凭据');
+  if (a.disabled) bits.push('<span style="color:var(--warn)">禁用</span>');
+  if (a.paused) bits.push('暂停');
+  return bits.join(' / ');
+}
+function renderShiftAccounts() {
+  const body = $('shiftAccountsBody');
+  if (!body) return;
+  if (!shiftAccounts.length) {
+    body.innerHTML = '<tr><td colspan="7" class="hint">未扫描到 Shift 账号。请确认 Shift 已登录，或到账户池页点「立即扫描」排障。</td></tr>';
+    return;
+  }
+  body.innerHTML = shiftAccounts.map(a => {
+    const uid = String(a.uid || '');
+    const checked = shiftSelected.has(uid) ? 'checked' : '';
+    const credits = a.credits == null ? '—'
+      : (Number(a.credits_total) === -1 ? '不限' : fmtCredit(a.credits) + (Number(a.credits_total) > 0 ? '/' + fmtCredit(a.credits_total) : ''));
+    return '<tr>'
+      + '<td><input type="checkbox" data-shift-uid="' + esc(uid) + '" ' + checked + ' aria-label="选择 ' + esc(a.nickname || uid) + '"></td>'
+      + '<td>' + esc(a.nickname || uid) + (a.phone ? ' <span class="hint">' + esc(a.phone) + '</span>' : '') + '</td>'
+      + '<td class="mono" title="' + esc(uid) + '">' + esc(uid.slice(0, 8)) + (uid.length > 8 ? '…' : '') + '</td>'
+      + '<td class="mono" title="' + esc(a.id || '') + '">' + esc(a.id ? String(a.id).slice(0, 8) : '—') + (a.id && String(a.id).length > 8 ? '…' : '') + '</td>'
+      + '<td class="num">' + credits + '</td>'
+      + '<td>' + shiftTokenText(a.token_status) + '</td>'
+      + '<td>' + shiftPoolText(a) + '</td>'
+      + '</tr>';
+  }).join('');
+  body.querySelectorAll('input[data-shift-uid]').forEach(cb => {
+    cb.onchange = () => {
+      const uid = cb.dataset.shiftUid;
+      if (cb.checked) shiftSelected.add(uid); else shiftSelected.delete(uid);
+      const note = $('shiftAccountsNote');
+      if (note) note.textContent = '扫描到 ' + shiftAccounts.length + ' 个账号 · 已勾选 ' + shiftSelected.size + ' 个';
+    };
+  });
+}
+
+async function addSelectedShiftAccounts() {
+  const btn = $('btnAddShiftAccounts');
+  const uids = Array.from(shiftSelected);
+  if (!uids.length) { toast('请先勾选要加入的账号', 'err'); return; }
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const r = await api('shift_borrow/accounts', { method: 'POST', body: JSON.stringify({ uids }) });
+    toast('已添加 ' + (r.added || 0) + ' 个，已在池 ' + (r.already || 0) + ' 个'
+      + (r.unknown && r.unknown.length ? '，跳过 ' + r.unknown.length + ' 个' : ''), 'ok');
+    await loadShiftAccounts();
+    if (typeof invalidatePackages === 'function') invalidatePackages();
+    if (typeof loadOverview === 'function') loadOverview(true);
+  } catch (e) {
+    toast('添加失败：' + (e.message || '后端不支持'), 'err');
+  } finally { btn.disabled = false; }
+}
+
+if ($('btnShiftAccountsScan')) $('btnShiftAccountsScan').onclick = () => loadShiftAccounts();
+if ($('btnAddShiftAccounts')) $('btnAddShiftAccounts').onclick = addSelectedShiftAccounts;
 
 /* ── 顶部动作 ─────────────────────────────────────────────────────── */
 $('btnAdd').onclick = openAdd;

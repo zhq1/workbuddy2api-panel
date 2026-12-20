@@ -64,6 +64,12 @@ type Auth struct {
 	// 与 refresh 写回冲突；策略关闭/账号在 Shift 中消失时 ClearBorrowedAccessToken。
 	// 与 a.mu 同锁保护。
 	borrowedAT string
+
+	// ShiftBorrowVirtual 标记「Shift 借用槽位」：只把账号 uid 挂进池，不持有任何
+	// 可刷新凭据（AccessToken/RefreshToken 恒空），AT 完全由 Shift 只读借用注入。
+	// 不落盘：重启后由 data/shift_borrow_accounts.json 清单 + 扫描器重建。
+	// 未借到 AT 时该号不参与选号；借用侧的 RefreshGuard 一律拒绝刷新。
+	ShiftBorrowVirtual bool
 }
 
 // Lock 供同进程内其他包（upstream.RefreshToken）在改写 Auth 字段期间加锁。

@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -32,7 +33,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
+	"github.com/misakano7545/workbuddy2api-panel/internal/safefile"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
 )
 
@@ -49,6 +52,7 @@ const (
 type shiftBorrowStats struct {
 	Enabled       bool      `json:"enabled"`
 	AccountsFound int       `json:"accounts_found"`
+	VirtualSlots  int       `json:"virtual_slots"`
 	Borrowed      int       `json:"borrowed"`
 	Frozen        int       `json:"frozen"`
 	Fallback      int       `json:"fallback"`
@@ -96,8 +100,17 @@ type shiftBorrower struct {
 // 兼容秒级 epoch 与字符串数字；0/缺失 = 未知（旧数据仍按可借处理，零回归）。
 type shiftAccountRow struct {
 	UID         string      `json:"uid"`
+	ID          string      `json:"id"`       // Shift 账号库 id（与 uid 不同）
+	Nickname    string      `json:"nickname"` // 展示名
+	Variant     string      `json:"variant"`  // cn / global 等站点变体
+	Domain      string      `json:"domain"`   // 用于 BackfillRealm 判定域
 	AccessToken string      `json:"access_token"`
 	ExpiresAt   json.Number `json:"expiresAt"`
+	// profile_raw 只取昵称兜底与手机号展示；不读头像/微信 ID 等无关字段。
+	ProfileRaw struct {
+		Nickname string `json:"nickname"`
+		Phone    string `json:"phoneNumber"`
+	} `json:"profile_raw"`
 }
 
 // expiredAt 把 Shift 的到期时刻换算成本地时间；未知返回零值。
@@ -189,8 +202,12 @@ func (b *shiftBorrower) Guard(uid string, _ string) error {
 	if b == nil || b.cfg == nil || !b.cfg.Pool.ShiftBorrow.Enabled || b.pool == nil {
 		return nil
 	}
-	if a := b.pool.AuthByUID(uid); a != nil && a.BorrowedAccessTokenValue() != "" {
-		return upstream.ErrRefreshBorrowed
+	if a := b.pool.AuthByUID(uid); a != nil {
+		// 借用槽位没有本地 RT，任何刷新都无意义；即使此刻没借到 AT 也拒绝，
+		// 避免把「空 token」送到上游 refresh 端点制造 401 噪音。
+		if a.ShiftBorrowVirtual || a.BorrowedAccessTokenValue() != "" {
+			return upstream.ErrRefreshBorrowed
+		}
 	}
 	return nil
 }
@@ -215,6 +232,7 @@ func (b *shiftBorrower) Stats() map[string]any {
 	return map[string]any{
 		"enabled":        s.Enabled,
 		"accounts_found": s.AccountsFound,
+		"virtual_slots":  s.VirtualSlots,
 		"borrowed":       s.Borrowed,
 		"frozen":         s.Frozen,
 		"fallback":       s.Fallback,
@@ -222,6 +240,234 @@ func (b *shiftBorrower) Stats() map[string]any {
 		"files_read":     s.FilesRead,
 		"last_scan":      s.LastScan,
 		"last_error":     s.LastError,
+	}
+}
+
+// shiftAccountView 是面板「添加账号 → Shift 扫描」标签的只读行数据。
+// 刻意不含 access_token / refresh_token：面板只展示状态，不接触可刷新凭据。
+type shiftAccountView struct {
+	UID          string `json:"uid"`
+	ID           string `json:"id"`
+	Nickname     string `json:"nickname"`
+	Phone        string `json:"phone,omitempty"`
+	Variant      string `json:"variant"`
+	Domain       string `json:"domain"`
+	Owner        string `json:"owner,omitempty"`
+	TokenStatus  string `json:"token_status"`
+	InPool       bool   `json:"in_pool"`
+	Selected     bool   `json:"selected"`
+	Virtual      bool   `json:"virtual"`
+	Borrowed     bool   `json:"borrowed"`
+	Credits      int64  `json:"credits,omitempty"`
+	CreditsTotal int64  `json:"credits_total,omitempty"`
+	Disabled     bool   `json:"disabled,omitempty"`
+	Paused       bool   `json:"paused,omitempty"`
+}
+
+// Accounts 返回 Shift 扫描到的账号清单（脱敏）+ 面板池状态。
+// 积分直接取池内缓存，不额外打上游：未入池的号显示「—」，入池后下一次余额刷新自然有值。
+func (b *shiftBorrower) Accounts() []map[string]any {
+	if b == nil || b.pool == nil {
+		return []map[string]any{}
+	}
+	rows, err, _ := b.readAccounts()
+	if err != nil {
+		log.Printf("Shift 借用：扫描账号清单失败：%v", err)
+	}
+	owners := map[string]string{}
+	if b.cfg != nil && b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
+		owners, _ = b.readOwners()
+	}
+	want := b.loadManifest()
+	now := time.Now()
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		nickname := strings.TrimSpace(row.Nickname)
+		if nickname == "" {
+			nickname = strings.TrimSpace(row.ProfileRaw.Nickname)
+		}
+		status, inPool := b.pool.Status(row.UID)
+		tokenStatus := "ready"
+		if strings.TrimSpace(row.AccessToken) == "" {
+			tokenStatus = "missing"
+		} else if row.tokenExpired(now) {
+			tokenStatus = "expired"
+		}
+		v := shiftAccountView{
+			UID:          row.UID,
+			ID:           row.ID,
+			Nickname:     nickname,
+			Phone:        row.ProfileRaw.Phone,
+			Variant:      row.Variant,
+			Domain:       row.Domain,
+			Owner:        owners[row.UID],
+			TokenStatus:  tokenStatus,
+			InPool:       inPool,
+			Selected:     want[row.UID],
+			Virtual:      inPool && status.ShiftBorrowVirtual,
+			Borrowed:     b.IsBorrowed(row.UID),
+			Credits:      status.Credits,
+			CreditsTotal: status.CreditsTotal,
+			Disabled:     status.Disabled,
+			Paused:       status.Paused,
+		}
+		if nickname == "" {
+			v.Nickname = row.UID
+		}
+		out = append(out, map[string]any{
+			"uid": v.UID, "id": v.ID, "nickname": v.Nickname, "phone": v.Phone,
+			"variant": v.Variant, "domain": v.Domain, "owner": v.Owner,
+			"token_status": v.TokenStatus, "in_pool": v.InPool, "selected": v.Selected,
+			"virtual": v.Virtual, "borrowed": v.Borrowed,
+			"credits": v.Credits, "credits_total": v.CreditsTotal,
+			"disabled": v.Disabled, "paused": v.Paused,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return fmt.Sprint(out[i]["uid"]) < fmt.Sprint(out[j]["uid"])
+	})
+	return out
+}
+
+// AddVirtualAccounts 把勾选的 Shift uid 挂进面板池（「借用槽位」）。
+// 只写一份 uid 清单，不复制 AT/RT、不写 auths/。入池后由扫描器只读借用 Shift AT。
+func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
+	if b == nil || b.cfg == nil || b.pool == nil {
+		return map[string]any{"ok": false, "error": "借用模块未装配"}
+	}
+	if !b.cfg.Pool.ShiftBorrow.Enabled {
+		return map[string]any{"ok": false, "error": "Shift 凭据只读借用已关闭，请先在账户池页开启并重启"}
+	}
+	rows, err, _ := b.readAccounts()
+	if err != nil {
+		return map[string]any{"ok": false, "error": "读取 Shift 账号库失败：" + err.Error()}
+	}
+	// 清单以本次勾选为准：取消勾选 = 从池移除借用槽位（不动真实凭证账号）。
+	want := map[string]bool{}
+	added, already := 0, 0
+	unknown := []string{}
+	for _, raw := range uids {
+		uid := strings.TrimSpace(raw)
+		if uid == "" {
+			continue
+		}
+		row, ok := rows[uid]
+		if !ok {
+			unknown = append(unknown, uid)
+			continue
+		}
+		want[uid] = true
+		a := b.pool.AuthByUID(uid)
+		if a == nil || (a.FilePath == "" && !a.ShiftBorrowVirtual && a.AccessTokenValue() == "" && a.RefreshTokenValue() == "") {
+			na := &auth.Auth{
+				UID:                uid,
+				Nickname:           strings.TrimSpace(row.Nickname),
+				Domain:             strings.TrimSpace(row.Domain),
+				ShiftBorrowVirtual: true,
+			}
+			_, _ = na.BackfillRealm()
+			b.pool.Add(na)
+			added++
+		} else {
+			already++
+		}
+	}
+	if len(unknown) > 0 {
+		// 全部无效才算失败；部分有效仍然写入有效部分，并明确告知跳过了谁。
+		if added == 0 && already == 0 {
+			return map[string]any{"ok": false, "error": "Shift 账号库中找不到这些 uid：" + strings.Join(unknown, ", ")}
+		}
+	}
+	if err := b.saveManifest(want); err != nil {
+		return map[string]any{"ok": false, "error": "保存借用槽位清单失败：" + err.Error()}
+	}
+	b.scanOnce() // 立即借用，用户点完就能在池里看到状态
+	return map[string]any{
+		"ok": true, "added": added, "already": already, "unknown": unknown,
+		"total": len(want),
+	}
+}
+
+// manifestPath 借用槽位清单与 state.json 同目录，随数据目录一起持久化。
+func (b *shiftBorrower) manifestPath() string {
+	if b == nil || b.cfg == nil {
+		return "shift_borrow_accounts.json"
+	}
+	return stateSibling(b.cfg.StateFile, "shift_borrow_accounts.json")
+}
+
+func (b *shiftBorrower) loadManifest() map[string]bool {
+	out := map[string]bool{}
+	raw, err := safefile.Read(b.manifestPath(), json.Valid)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		UIDs []string `json:"uids"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return out
+	}
+	for _, uid := range doc.UIDs {
+		if uid = strings.TrimSpace(uid); uid != "" {
+			out[uid] = true
+		}
+	}
+	return out
+}
+
+func (b *shiftBorrower) saveManifest(want map[string]bool) error {
+	uids := make([]string, 0, len(want))
+	for uid, on := range want {
+		if on {
+			uids = append(uids, uid)
+		}
+	}
+	sort.Strings(uids)
+	doc := struct {
+		Version int      `json:"version"`
+		UIDs    []string `json:"uids"`
+	}{Version: 1, UIDs: uids}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := b.manifestPath()
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return safefile.WriteKeep(path, raw, 0o600)
+}
+
+// ensureVirtualAccounts 每轮扫描都按清单对齐借用槽位：
+// 覆盖启动恢复（state.json 里只有占位 Auth）、热重载后重建、取消勾选后移除。
+func (b *shiftBorrower) ensureVirtualAccounts(rows map[string]shiftAccountRow) {
+	if b == nil || b.cfg == nil || b.pool == nil || !b.cfg.Pool.ShiftBorrow.Enabled {
+		return
+	}
+	want := b.loadManifest()
+	for _, st := range b.pool.List() {
+		a := b.pool.AuthByUID(st.UID)
+		if a != nil && a.ShiftBorrowVirtual && !want[st.UID] {
+			a.ClearBorrowedAccessToken()
+			b.pool.Remove(st.UID)
+		}
+	}
+	for uid := range want {
+		a := b.pool.AuthByUID(uid)
+		if a == nil || (a.FilePath == "" && !a.ShiftBorrowVirtual && a.AccessTokenValue() == "" && a.RefreshTokenValue() == "") {
+			row := rows[uid]
+			na := &auth.Auth{
+				UID:                uid,
+				Nickname:           strings.TrimSpace(row.Nickname),
+				Domain:             strings.TrimSpace(row.Domain),
+				ShiftBorrowVirtual: true,
+			}
+			_, _ = na.BackfillRealm()
+			b.pool.Add(na)
+		}
 	}
 }
 
@@ -314,6 +560,9 @@ func (b *shiftBorrower) readOwners() (map[string]string, bool) {
 // 不碰池内其他账号。
 func (b *shiftBorrower) scanOnce() {
 	accounts, err, readAcc := b.readAccounts()
+	// 清单驱动的借用槽位先对齐：重启/热重载/取消勾选后都能自愈，不依赖 auth 文件。
+	// 复用本轮已读到的 rows，避免额外一次读盘污染 files_read 指标。
+	b.ensureVirtualAccounts(accounts)
 	owners := map[string]string{}
 	readOwn := false
 	if err == nil && b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
@@ -332,6 +581,9 @@ func (b *shiftBorrower) scanOnce() {
 	}
 
 	for _, st := range b.pool.List() {
+		if a := b.pool.AuthByUID(st.UID); a != nil && a.ShiftBorrowVirtual {
+			s.VirtualSlots++
+		}
 		row, ok := accounts[st.UID]
 		if !ok || strings.TrimSpace(row.AccessToken) == "" {
 			b.clearBorrow(st.UID)

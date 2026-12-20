@@ -885,6 +885,11 @@ func (p *Pool) dailyCapped(e *entry, now time.Time) bool {
 // 未占满在途 + 未因保留积分停牌（免费档豁免，见 modelFreeOf）+ 当日预算未用完
 // （dailyCapped，免费档不豁免）。选号入口统一走这里，「不可选」的 policy 只此一处。
 func (p *Pool) selectable(e *entry, now time.Time, model string, continuation bool) bool {
+	// Shift 借用槽位自身没有可用令牌：只有扫描器把 Shift AT 注入进来（shiftBorrowed
+	// 置位）才可接单。否则「池里有号」会被误判成可服务，实际请求必然空 token。
+	if e.a != nil && e.a.ShiftBorrowVirtual && !e.shiftBorrowed {
+		return false
+	}
 	if p.inFlightFull(e) || p.reserveBlocked(e, p.modelFreeOf(e, model), continuation) {
 		return false
 	}
@@ -917,6 +922,9 @@ func (p *Pool) ServableForRealm(realm string) bool {
 	for _, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
 			continue
+		}
+		if e.a != nil && e.a.ShiftBorrowVirtual && !e.shiftBorrowed {
+			continue // 借用槽位没拿到 AT 时不是可服务账号
 		}
 		if p.inFlightFull(e) {
 			continue
@@ -952,6 +960,9 @@ func (p *Pool) SlotWaitForRealm(model, realm string) bool {
 	for _, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
 			continue
+		}
+		if e.a != nil && e.a.ShiftBorrowVirtual && !e.shiftBorrowed {
+			continue // 没借到 AT 时等名额也不会变好
 		}
 		if !e.healthyForModel(now, model) {
 			continue
@@ -1031,6 +1042,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DesktopHeld:          e.desktopHeld,
 		ShiftHeld:            e.shiftHeld,
 		ShiftBorrowed:        e.shiftBorrowed,
+		ShiftBorrowVirtual:   e.a != nil && e.a.ShiftBorrowVirtual,
 		Group:                e.group,
 		Remark:               e.remark,
 		SuccessCount:         e.successCount,
