@@ -314,12 +314,17 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 		if nickname == "" {
 			v.Nickname = row.UID
 		}
+		// 未入池的账号没有面板余额快照：返回 null，前端显示「—」而不是误导性的 0。
+		var credits, creditsTotal any
+		if inPool {
+			credits, creditsTotal = v.Credits, v.CreditsTotal
+		}
 		out = append(out, map[string]any{
 			"uid": v.UID, "id": v.ID, "nickname": v.Nickname, "phone": v.Phone,
 			"variant": v.Variant, "domain": v.Domain, "owner": v.Owner,
 			"token_status": v.TokenStatus, "in_pool": v.InPool, "selected": v.Selected,
 			"virtual": v.Virtual, "borrowed": v.Borrowed,
-			"credits": v.Credits, "credits_total": v.CreditsTotal,
+			"credits": credits, "credits_total": creditsTotal,
 			"disabled": v.Disabled, "paused": v.Paused,
 		})
 	}
