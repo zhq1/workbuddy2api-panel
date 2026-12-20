@@ -1587,7 +1587,7 @@ $('accBody').addEventListener('click', async ev => {
       toast('已禁用', 'ok');
     } else if (a === 'pause') {
       await api('accounts/' + encodeURIComponent(u) + '/pause', { method: 'POST' });
-      toast('已暂停选号（签到 / 保活照常）', 'ok');
+      toast('已暂停选号', 'ok');
     } else if (a === 'resume') {
       await api('accounts/' + encodeURIComponent(u) + '/resume', { method: 'POST' });
       toast('已恢复选号', 'ok');
@@ -2907,6 +2907,9 @@ const CFG_MAP = {
   shift_borrow_scan_interval_seconds: ['pool', 'shift_borrow', 'scan_interval_seconds'],
   shift_borrow_freeze_on_official_owner: ['pool', 'shift_borrow', 'freeze_on_official_owner'],
   shift_borrow_align_client_identity: ['pool', 'shift_borrow', 'align_client_identity'],
+  shift_borrow_align_auto_sync: ['pool', 'shift_borrow', 'align_auto_sync'],
+  shift_borrow_shift_app_path: ['pool', 'shift_borrow', 'shift_app_path'],
+  shift_borrow_align_sync_base_url: ['pool', 'shift_borrow', 'align_sync_base_url'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],
@@ -2953,7 +2956,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file', 'shift_borrow_owner_file', 'shift_borrow_links_file']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file', 'shift_borrow_owner_file', 'shift_borrow_links_file', 'shift_borrow_shift_app_path', 'shift_borrow_align_sync_base_url']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -2976,7 +2979,8 @@ const SHIFT_CFG_NAMES = [
   'shift_borrow_enabled', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file',
   'shift_borrow_owner_file', 'shift_borrow_links_file',
   'shift_borrow_scan_interval_seconds', 'shift_borrow_freeze_on_official_owner',
-  'shift_borrow_align_client_identity',
+  'shift_borrow_align_client_identity', 'shift_borrow_align_auto_sync',
+  'shift_borrow_shift_app_path', 'shift_borrow_align_sync_base_url',
 ];
 
 // 把预设默认值写进表单（只改 DOM，不写盘）；返回回填字段数。
@@ -3110,6 +3114,16 @@ async function refreshShiftBorrowStatus() {
       '最近扫描 ' + (d.last_scan || '—'),
     ];
     if (d.last_error) parts.push('上次错误：' + d.last_error);
+    if (d.align_profile && d.align_profile.ua) {
+      const p = d.align_profile;
+      const src = p.source || 'builtin';
+      const ver = p.local_version || p.version || '内置';
+      const tls = p.tls_verified === false ? '待复核' : '已验证';
+      let align = '对齐档案：' + src + ' / Shift ' + ver + ' / ' + (p.tls_profile || 'rustls-0.23') + '(' + tls + ')';
+      if (d.align_auto_active === false) align += ' / 自动同步关';
+      parts.push(align);
+      if (p.warnings && p.warnings.length) parts.push('对齐警告：' + p.warnings.join('；'));
+    }
     el.textContent = '运行状态：' + parts.join(' / ');
     if (diag) {
       const found = Number(d.accounts_found) || 0;

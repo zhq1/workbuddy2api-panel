@@ -1337,7 +1337,11 @@ func (p *Panel) accountPause(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
-	log.Printf("panel: pause uid=%s（暂停选号，保号任务照常）", uid)
+	if p.cfg.Pool.ShiftBorrowOnly(uid) {
+		log.Printf("panel: pause uid=%s（暂停选号；Shift 只读借用号，面板不代做签到/保号）", uid)
+	} else {
+		log.Printf("panel: pause uid=%s（暂停选号，保号任务照常）", uid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

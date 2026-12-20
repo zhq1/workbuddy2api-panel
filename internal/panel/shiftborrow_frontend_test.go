@@ -145,7 +145,8 @@ func TestShiftModuleMovedToAccountsView(t *testing.T) {
 		"shift_borrow_enabled", "shift_borrow_shift_dir", "shift_borrow_accounts_file",
 		"shift_borrow_owner_file", "shift_borrow_links_file",
 		"shift_borrow_scan_interval_seconds", "shift_borrow_freeze_on_official_owner",
-		"shift_borrow_align_client_identity",
+		"shift_borrow_align_client_identity", "shift_borrow_align_auto_sync",
+		"shift_borrow_shift_app_path", "shift_borrow_align_sync_base_url",
 	} {
 		if !strings.Contains(accountsView, `name="`+name+`" form="cfgForm"`) {
 			t.Fatalf("账户池页控件 %s 未带 form=cfgForm", name)
@@ -368,6 +369,51 @@ function makeDom(open,hidden){
   console.log('shift live refresh passed');
 })().catch(e=>{console.error(e);process.exit(1);});`
 	path := filepath.Join(t.TempDir(), "shift-live.cjs")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, path, "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+}
+
+// 覆盖矩阵 UI-SB-08：状态条展示对齐档案（来源/版本/TLS 校验/警告），旧接口无该字段时不报错。
+// 编号 UI-SB-08 | 场景 对齐档案展示与缺省兼容 | 输入 两套 api 响应 | 预期 展示档案/警告，缺字段照常 | 实际 node 断言 | 覆盖目标 自动对齐可见性
+func TestAppJSShiftStatusShowsAlignProfile(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync(process.argv[2],'utf8');
+const bs=src.indexOf('async function refreshShiftBorrowStatus('),be=src.indexOf('// 立即扫描：走后端同一 scanOnce');
+assert.ok(bs>=0&&be>bs,'refreshShiftBorrowStatus slice missing');
+function mk(resp){
+  const status={textContent:''},diag={textContent:''};
+  const ctx={String,Number,console,$:id=>id==='shiftBorrowStatus'?status:(id==='shiftBorrowDiag'?diag:null),api:async()=>resp};
+  vm.createContext(ctx);
+  vm.runInContext(src.slice(bs,be)+'\nthis.refresh=refreshShiftBorrowStatus;',ctx);
+  return {ctx,status,diag};
+}
+(async()=>{
+  const a=mk({enabled:true,accounts_found:2,borrowed:1,frozen:0,revoked:0,expired:0,fallback:0,files_read:1,last_scan:'2026-12-21T02:00:00+08:00',
+    align_profile:{source:'local+github',version:'0.10.9',local_version:'0.10.9',ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36',tls_profile:'rustls-0.23',tls_verified:true,warnings:[]}});
+  await a.ctx.refresh();
+  const t=a.status.textContent;
+  for(const want of ['对齐档案：local+github','Shift 0.10.9','rustls-0.23(已验证)','借用 1 个']) assert.ok(t.includes(want),'missing '+want+': '+t);
+  const b=mk({enabled:true,accounts_found:1,borrowed:0,frozen:0,revoked:0,expired:0,fallback:1,files_read:1,last_scan:'x',
+    align_profile:{source:'local',version:'',ua:'x',tls_profile:'unknown',tls_verified:false,warnings:['源码仓库不可达']}});
+  await b.ctx.refresh();
+  const t2=b.status.textContent;
+  assert.ok(t2.includes('unknown(待复核)'),'unverified tls: '+t2);
+  assert.ok(t2.includes('对齐警告：源码仓库不可达'),'warning missing: '+t2);
+  // 旧接口无 align_profile：照常输出，不抛异常
+  const c=mk({enabled:true,accounts_found:1,borrowed:0,frozen:0,revoked:0,expired:0,fallback:0,files_read:0,last_scan:'x'});
+  await c.ctx.refresh();
+  assert.ok(c.status.textContent.includes('运行状态：找到 1 个'),'legacy response broken: '+c.status.textContent);
+  console.log('align status passed');
+})().catch(e=>{console.error(e);process.exit(1);});`
+	path := filepath.Join(t.TempDir(), "shift-align-status.cjs")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -256,8 +256,12 @@ func main() {
 	// 借用号出站身份对齐 Shift（macOS 形态）：必须「启用借用」与「对齐开关」同时打开；
 	// 借用总开关关闭时恒 false，出站请求头与引入本功能前完全一致。
 	up.ShiftBorrowAlign = cfg.Pool.ShiftBorrow.Enabled && cfg.Pool.ShiftBorrow.AlignClientIdentity
+	shiftAlign := newShiftAlignSyncer(cfg)
 	if up.ShiftBorrowAlign {
-		log.Printf("Shift 借用指纹对齐已启用：借用号出站对齐 Shift（UA=%s / TLS rustls JA4=%s / X-Client-Platform=macos / 不注入全局 X-Device-Token）", upstream.ShiftUA, upstream.ShiftJA4)
+		shiftAlign.LoadPersisted()
+		prof := upstream.CurrentShiftProfile()
+		log.Printf("Shift 借用指纹对齐已启用：借用号出站对齐 Shift（档案来源=%s UA=%s / TLS=%s JA4=%s / X-Client-Platform=macos / 不注入全局 X-Device-Token）",
+			prof.Source, prof.UA, prof.TLSProfile, upstream.ShiftJA4)
 	}
 
 	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡
@@ -680,12 +684,14 @@ func main() {
 			// 面板池账号数：借用按 uid 匹配池内账号，池空时 Shift 有多少号都借不到。
 			// 透出此数让面板能直接诊断「不是扫描没跑，是池里没有载体账号」。
 			s["pool_accounts"] = len(p.List())
+			addShiftAlignStats(s, up.ShiftBorrowAlign, cfg)
 			return s
 		},
 		ShiftBorrowRescan: func() map[string]any {
 			shiftBorrow.scanOnce()
 			s := shiftBorrow.Stats()
 			s["pool_accounts"] = len(p.List())
+			addShiftAlignStats(s, up.ShiftBorrowAlign, cfg)
 			return s
 		},
 		// 添加账号弹窗的 Shift 扫描标签：脱敏清单 + 勾选入池（借用槽位，不复制令牌）。
@@ -857,6 +863,9 @@ func main() {
 	// Shift 只读借用扫描挂在服务生命周期上：ctx 取消即停。首轮同步执行，
 	// 保证服务开始接请求前借用态/冻结态已就绪（失败则回退自有凭据）。
 	shiftBorrow.Start(ctx)
+	// Shift 对齐档案自动同步：只在借用 + 身份对齐 + 自动同步同时开启时启动；
+	// 启动即同步一次，之后跟随本地安装变化与源码仓库更新（不阻塞请求）。
+	shiftAlign.Start(ctx, up.ShiftBorrowAlign)
 	// 模型限流映射 tracker 的后台刷新（重算额度快照、落盘策略）挂在服务生命周期上：
 	// ctx 一取消就停，不留孤儿 goroutine。
 	modelLimits.Start(ctx)
@@ -1492,6 +1501,9 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("pool.shift_borrow.scan_interval_seconds", current.Pool.ShiftBorrow.ScanIntervalSeconds, next.Pool.ShiftBorrow.ScanIntervalSeconds)
 	changed("pool.shift_borrow.freeze_on_official_owner", current.Pool.ShiftBorrow.FreezeOnOfficialOwner, next.Pool.ShiftBorrow.FreezeOnOfficialOwner)
 	changed("pool.shift_borrow.align_client_identity", current.Pool.ShiftBorrow.AlignClientIdentity, next.Pool.ShiftBorrow.AlignClientIdentity)
+	changed("pool.shift_borrow.align_auto_sync", current.Pool.ShiftBorrow.AlignAutoSync, next.Pool.ShiftBorrow.AlignAutoSync)
+	changed("pool.shift_borrow.shift_app_path", current.Pool.ShiftBorrow.ShiftAppPath, next.Pool.ShiftBorrow.ShiftAppPath)
+	changed("pool.shift_borrow.align_sync_base_url", current.Pool.ShiftBorrow.AlignSyncBaseURL, next.Pool.ShiftBorrow.AlignSyncBaseURL)
 	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。

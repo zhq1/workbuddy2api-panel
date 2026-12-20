@@ -62,9 +62,9 @@ const (
 	//
 	// 此前不分档、恒用 global 的三元组，等于给每个国内号都盖了国际版的包指纹
 	// （版本号与安装清单自相矛盾），是最容易被设备侧写识破的一处。
-	desktopVersionCN         = "5.13.1"
-	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
-	desktopReleaseDateCN     = int64(1796898248490)
+	desktopVersionCN     = "5.13.1"
+	desktopCommitCN      = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
+	desktopReleaseDateCN = int64(1796898248490)
 	// global 三元组 2026-12-16 按本机国际版 5.12.5 分发包与 /v2/report 真机 body 双证：
 	//   ideVersion  = 5.12.5
 	//   commit      = fa32a818e8923b79bf4e17240ef9391f9ed128cb
@@ -84,7 +84,7 @@ func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 // （global 版本段 2026-12-16 按本机 5.12.5 分发包静态重采，/v2/report 真机 body 双证）。
 func (c *Client) desktopUA(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	return desktopUAFor(a)
 }
