@@ -56,6 +56,9 @@ type Config struct {
 	RedisMode    string
 	SoftCooldown time.Duration // 429/限流文案软冷却基数，默认 600s（连续触发指数退避，封顶 soft_rate_max）
 	RefreshSkew  time.Duration // token 提前刷新窗口，默认 10m
+	// ShiftBorrowRescan 立即重读 Shift 只读凭据快照（零上游请求）；借用号网关 401
+	// 时用它判定 Shift 侧是已吊销还是已换新令牌，避免误走 refresh 求证。nil = 不可用。
+	ShiftBorrowRescan func() map[string]any
 
 	// ModelFallback 模型降级路由表（pool.model_fallback）：key = 请求模型（裸名或带域
 	// 前缀均可），value = 6004 限流时改用的等价模型。空/nil = 不降级（老行为）。
@@ -4131,30 +4134,62 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			//
 			// 代价：每个网关 401 多一次 refresh 往返；refresh 轻量且 401 低频，另由下面
 			// 的软冷却兜住「同一账号每请求都来问一次」。
-			if acct := h.cfg.Pool.AuthByUID(uid); acct != nil && h.cfg.Upstream != nil {
-				switch h.cfg.Upstream.VerifySessionByRefresh(acct) {
-				case upstream.VerifyAlive:
-					// 上游已轮换 RT：必须落盘，否则重启拿旧 RT 刷新 = 账号真死。
-					if serr := acct.SaveAtomicRetry(); serr != nil {
-						log.Printf("ERR: [server] 网关 401 后 refresh 成功但落盘失败: %v", serr)
+			if acct := h.cfg.Pool.AuthByUID(uid); acct != nil {
+				if acct.ShiftBorrowVirtual || acct.BorrowedAccessTokenValue() != "" {
+					// Shift 借用号不持有可刷新凭据：绝不走 VerifySessionByRefresh（只会被
+					// owner 闸门拒绝成 inconclusive，再落到 CooldownSoftRate 把「Shift
+					// 会话已吊销」误显示成「限流冷却 · 35秒」）。立即重读 Shift 只读快照：
+					//   - Shift 已标 revoked / 借用被清除 → 冻结展示，等 Shift 重登自愈；
+					//   - Shift 已换新 AT → 本次不罚号，下一请求直接用新 AT；
+					//   - 重扫后仍是同一枚 AT → 上游 401 已判会话失效，本地立即隔离为 revoked
+					//     并记住失效 AT，直到 Shift 换新令牌才恢复（防同一坏 AT 反复打 401）。
+					before := acct.BorrowedAccessTokenValue()
+					if h.cfg.ShiftBorrowRescan != nil {
+						h.cfg.ShiftBorrowRescan()
 					}
-					h.cfg.Pool.ClearSessionDead(uid)
-					// 用 CooldownSoftRate 而非固定 Cooldown：60s 起按 softStreak 翻倍
-					// （封顶 soft_rate_max），任何一次成功即清零。防「chat 恒 401 但
-					// refresh 恒成功」的降级 token 每 60s 轮换一次 RT（1440 次/天）。
-					h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 (refresh ok, transient)")
-					log.Printf("INFO: [server] 账号 %s 网关 401 但 refresh 成功 → 瞬时拦截，不计 session dead",
-						logfmt.Label(uid, ""))
-					return
-				case upstream.VerifyInconclusive:
-					// refresh 未给出明确判词（网络/5xx/429/refresh 端点自身被拦）：
-					// 既不能判活也不能判死，只短退避。判死会在同一层再误杀一次。
-					h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 (refresh inconclusive)")
-					log.Printf("INFO: [server] 账号 %s 网关 401，refresh 未给出明确判词 → 不计 session dead",
-						logfmt.Label(uid, ""))
+					after := acct.BorrowedAccessTokenValue()
+					switch {
+					case h.cfg.Pool.ShiftStateOf(uid) == pool.ShiftStateRevoked || after == "":
+						log.Printf("WARN: [server] 账号 %s 网关 401（Shift 借用号）：Shift 侧已吊销/无可用令牌，冻结等待 Shift 重新登录（零刷新，不标限流冷却）",
+							logfmt.Label(uid, ""))
+					case after == before:
+						h.cfg.Pool.MarkShiftAuthFailed(uid, after)
+						acct.ClearBorrowedAccessToken()
+						log.Printf("WARN: [server] 账号 %s 网关 401（Shift 借用号）：重扫后借用令牌未更新且会话已失效 → 本地冻结为吊销，等 Shift 重新登录/换新令牌（零刷新，不标限流冷却）",
+							logfmt.Label(uid, ""))
+					default:
+						log.Printf("INFO: [server] 账号 %s 网关 401（Shift 借用号）：已跟上 Shift 新令牌，不罚号（零刷新）",
+							logfmt.Label(uid, ""))
+					}
 					return
 				}
-				// VerifyDead：落到下面的计死逻辑。
+				if h.cfg.Upstream == nil {
+					// 裸用/测试路径：没有 Upstream 可求证，保持旧行为（落到计死逻辑）。
+				} else {
+					switch h.cfg.Upstream.VerifySessionByRefresh(acct) {
+					case upstream.VerifyAlive:
+						// 上游已轮换 RT：必须落盘，否则重启拿旧 RT 刷新 = 账号真死。
+						if serr := acct.SaveAtomicRetry(); serr != nil {
+							log.Printf("ERR: [server] 网关 401 后 refresh 成功但落盘失败: %v", serr)
+						}
+						h.cfg.Pool.ClearSessionDead(uid)
+						// 用 CooldownSoftRate 而非固定 Cooldown：60s 起按 softStreak 翻倍
+						// （封顶 soft_rate_max），任何一次成功即清零。防「chat 恒 401 但
+						// refresh 恒成功」的降级 token 每 60s 轮换一次 RT（1440 次/天）。
+						h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 (refresh ok, transient)")
+						log.Printf("INFO: [server] 账号 %s 网关 401 但 refresh 成功 → 瞬时拦截，不计 session dead",
+							logfmt.Label(uid, ""))
+						return
+					case upstream.VerifyInconclusive:
+						// refresh 未给出明确判词（网络/5xx/429/refresh 端点自身被拦）：
+						// 既不能判活也不能判死，只短退避。判死会在同一层再误杀一次。
+						h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "gateway 401 (refresh inconclusive)")
+						log.Printf("INFO: [server] 账号 %s 网关 401，refresh 未给出明确判词 → 不计 session dead",
+							logfmt.Label(uid, ""))
+						return
+					}
+					// VerifyDead：落到下面的计死逻辑。
+				}
 			}
 			// reason 带上「次数 + 已 refresh 验证」两个事实：面板只显示这一行，
 			// 运维要能一眼判断是「刚发生」还是「反复出现」，以及「是否已排除网关抖动」。

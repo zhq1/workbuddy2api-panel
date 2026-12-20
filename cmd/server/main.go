@@ -787,11 +787,17 @@ func main() {
 		StickyMaxMessages: cfg.SessionSticky.MaxMessages,
 		RedisMode:         redisMode,
 		SoftCooldown:      cfg.SoftRateDur,
-		Panel:             pn,
-		Live:              live,
-		Usage:             rec,
-		RequestLog:        requestLog,
-		PromptMode:        cfg.Prompt.Mode,
+		ShiftBorrowRescan: func() map[string]any {
+			shiftBorrow.scanOnce()
+			s := shiftBorrow.Stats()
+			s["pool_accounts"] = len(p.List())
+			return s
+		},
+		Panel:      pn,
+		Live:       live,
+		Usage:      rec,
+		RequestLog: requestLog,
+		PromptMode: cfg.Prompt.Mode,
 		// 模型降级路由表：读 live 快照（支持面板热更，改完即生效、无需重启）。
 		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
 		// 模型限流映射 tracker：本地强制（选号前判定）与降级链都走它（nil = 未启用）。

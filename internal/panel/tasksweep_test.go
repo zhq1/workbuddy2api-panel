@@ -259,3 +259,21 @@ func TestTaskSweepSkipsBusyAccount(t *testing.T) {
 		t.Fatalf("解锁后应补上：swept=%d claims=%v msg=%s", swept, f.claims, msg)
 	}
 }
+
+// 覆盖矩阵 SB-WRITE-01：Shift 借用号不得被补领清扫这类写任务代操作（accept/claim
+// 均为上游写操作）。借用号即使已借到 AT 也必须跳过：Upstream 零请求、swept=0。
+func TestTaskSweepSkipsShiftBorrow(t *testing.T) {
+	f := &sweepFake{tasks: []*sweepTask{
+		{Code: "chat_5", Current: 5, Target: 5},
+		{Code: "Buddy_App", Current: 0, Target: 1, NotAcc: true},
+	}}
+	borrowed := &auth.Auth{UID: "u-borrow", Nickname: "借", ShiftBorrowVirtual: true}
+	p := sweepPanel(t, f, borrowed)
+	borrowed.SetBorrowedAccessToken("shift-at")
+	p.cfg.Pool.SetShiftBorrowed("u-borrow", true)
+	swept, msg := p.RunTaskSweepNow()
+	if swept != 0 || len(f.accepts) != 0 || len(f.claims) != 0 || f.reqs != 0 {
+		t.Fatalf("借用号不应触发补领写操作: swept=%d accepts=%v claims=%v reqs=%d msg=%s",
+			swept, f.accepts, f.claims, f.reqs, msg)
+	}
+}

@@ -95,3 +95,52 @@ func TestShiftRevokedStateBlocksAccount(t *testing.T) {
 		t.Fatalf("revoked list should be empty: %v", p.ShiftRevokedUIDs())
 	}
 }
+
+// 覆盖矩阵 SB-POOL-04：Shift 借用槽位/借用中账号必须被 CanTouch 拒绝（面板与后台
+// 写任务不代操作），但网关选号（Pick，不走 CanTouch）仍可用；借用清除后恢复。
+func TestCanTouchRejectsShiftBorrow(t *testing.T) {
+	p := New("")
+	defer p.Close()
+	p.SetHoldReady(true)
+	v := &auth.Auth{UID: "v-borrow", ShiftBorrowVirtual: true}
+	p.Add(v)
+	if !p.ShiftBorrowOnly("v-borrow") || p.CanTouch("v-borrow") {
+		t.Fatalf("虚拟槽位（即使尚未借到 AT）也应拒绝 CanTouch: borrowOnly=%v canTouch=%v", p.ShiftBorrowOnly("v-borrow"), p.CanTouch("v-borrow"))
+	}
+	v.SetBorrowedAccessToken("shift-at")
+	if !p.SetShiftBorrowed("v-borrow", true) {
+		t.Fatal("set shift borrowed failed")
+	}
+	if !p.ShiftBorrowOnly("v-borrow") || p.CanTouch("v-borrow") {
+		t.Fatalf("借用槽位必须拒绝 CanTouch: borrowOnly=%v canTouch=%v", p.ShiftBorrowOnly("v-borrow"), p.CanTouch("v-borrow"))
+	}
+	// 网关选号不经过 CanTouch：借用槽位仍必须可被 Pick 选中（推理能力不受影响）。
+	if got := p.Pick(); got != v {
+		t.Fatalf("借用槽位仍应可被网关选中: %+v", got)
+	}
+	// 主动配额扫描（真计费请求）也必须跳过借用号，只扫普通账号。
+	normal := &auth.Auth{UID: "u-normal", AccessToken: "at-normal", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	p.Add(normal)
+	for _, tgt := range p.QuotaScanTargets([]string{"m-any"}, 8, time.Now()) {
+		if tgt.UID == "v-borrow" {
+			t.Fatalf("配额扫描不得命中 Shift 借用槽位: %+v", p.QuotaScanTargets([]string{"m-any"}, 8, time.Now()))
+		}
+	}
+	// 非虚拟普通账号借用中：同样拒绝 CanTouch；清除借用后恢复。
+	a := &auth.Auth{UID: "u-own", AccessToken: "own-at", RefreshToken: "own-rt", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	p.Add(a)
+	a.SetBorrowedAccessToken("shift-at-2")
+	if !p.SetShiftBorrowed("u-own", true) {
+		t.Fatal("set shift borrowed failed")
+	}
+	if !p.ShiftBorrowOnly("u-own") || p.CanTouch("u-own") {
+		t.Fatalf("借用中账号必须拒绝 CanTouch: borrowOnly=%v canTouch=%v", p.ShiftBorrowOnly("u-own"), p.CanTouch("u-own"))
+	}
+	if !p.SetShiftBorrowed("u-own", false) {
+		t.Fatal("clear shift borrowed failed")
+	}
+	a.ClearBorrowedAccessToken()
+	if p.ShiftBorrowOnly("u-own") || !p.CanTouch("u-own") {
+		t.Fatalf("解除借用后应恢复 CanTouch: borrowOnly=%v canTouch=%v", p.ShiftBorrowOnly("u-own"), p.CanTouch("u-own"))
+	}
+}

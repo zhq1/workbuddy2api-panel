@@ -250,8 +250,12 @@ func TestShiftBorrowFollowsShiftRenewal(t *testing.T) {
 	if got := a.AccessTokenValue(); got != "shift-at-2" {
 		t.Fatalf("AT did not follow renewal: %q", got)
 	}
-	if p.ShiftHeld("u1") || !p.CanTouch("u1") {
+	if p.ShiftHeld("u1") || p.Held("u1") {
 		t.Fatal("official owner release should unfreeze")
+	}
+	// 借用仍在进行（shift-at-2）：面板任务/探针不得代操作，CanTouch 必须保持 false。
+	if p.CanTouch("u1") {
+		t.Fatal("借用中的账号应拒绝 CanTouch（只读借用不代做任务）")
 	}
 }
 
@@ -729,5 +733,47 @@ func TestShiftAddVirtualAccountsSkipsRevoked(t *testing.T) {
 	}
 	if p.AuthByUID("u2") != nil || p.AuthByUID("u3") == nil || !p.AuthByUID("u3").ShiftBorrowVirtual {
 		t.Fatalf("pool membership mismatch: u2=%v u3=%v", p.AuthByUID("u2"), p.AuthByUID("u3"))
+	}
+}
+
+// 覆盖矩阵 SB-SCAN-05：借用 AT 被网关 401 判失效后的本地隔离——Shift 文件仍是同一
+// 枚 AT 时持续保持 revoked、不借用；Shift 换成新 AT（重登/续期）后自动清标记并恢复。
+// 编号 SB-SCAN-05 | 场景 401 失效 AT 未更新/已换新 | 输入 accounts.json 同 AT→新 AT |
+// 预期 同 AT 保持 revoked 不借用；新 AT 恢复 normal+借用+清 failed 标记 | 实际 scanOnce 断言 | 覆盖目标 防同一坏 AT 反复 401
+func TestShiftBorrowFailedATQuarantineUntilNewAT(t *testing.T) {
+	b, p, a, dir := newBorrowTestRig(t)
+	accounts := filepath.Join(dir, "accounts.json")
+	if err := os.WriteFile(accounts, []byte(`[{"uid":"u1","access_token":"shift-at-1"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !p.ShiftBorrowed("u1") || a.AccessTokenValue() != "shift-at-1" {
+		t.Fatalf("initial borrow mismatch: borrowed=%v at=%q", p.ShiftBorrowed("u1"), a.AccessTokenValue())
+	}
+	// 模拟网关 401 后 handler 的本地隔离动作
+	p.MarkShiftAuthFailed("u1", "shift-at-1")
+	a.ClearBorrowedAccessToken()
+	// scanOnce 重读相同 AT：不得恢复借用/选号。
+	b.scanOnce()
+	if st, _ := p.Status("u1"); st.ShiftState != pool.ShiftStateRevoked {
+		t.Fatalf("same failed AT should stay revoked: %q", st.ShiftState)
+	}
+	if b.IsBorrowed("u1") || p.CanTouch("u1") || p.Pick() != nil {
+		t.Fatalf("failed AT must stay frozen: borrowed=%v touch=%v pick=%v", b.IsBorrowed("u1"), p.CanTouch("u1"), p.Pick())
+	}
+	if p.ShiftFailedAT("u1") != "shift-at-1" {
+		t.Fatalf("failed AT marker=%q", p.ShiftFailedAT("u1"))
+	}
+	// Shift 换新 AT：自动解除隔离并恢复借用。
+	if err := os.WriteFile(accounts, []byte(`[{"uid":"u1","access_token":"shift-at-2"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	st, _ := p.Status("u1")
+	if st.ShiftState != pool.ShiftStateNormal || !b.IsBorrowed("u1") || a.AccessTokenValue() != "shift-at-2" {
+		t.Fatalf("new AT should recover borrow: state=%q borrowed=%v at=%q", st.ShiftState, b.IsBorrowed("u1"), a.AccessTokenValue())
+	}
+	if p.ShiftFailedAT("u1") != "" {
+		t.Fatalf("failed AT marker not cleared: %q", p.ShiftFailedAT("u1"))
 	}
 }

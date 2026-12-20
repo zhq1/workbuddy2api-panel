@@ -402,6 +402,12 @@ func (a *Auth) NeedsRefresh(within time.Duration) bool {
 	if a.isAPIKeyLocked() {
 		return false
 	}
+	// Shift 借用槽位/借用中的令牌：刷新责任完全在 Shift（只读借用，面板零 RT 请求）。
+	// 恒 false 让请求路径不再每请求撞一次 RefreshGuard 打「被 owner 闸门拒绝」噪音，
+	// 也不再让 401 路径误走 refresh 求证。
+	if a.ShiftBorrowVirtual || a.borrowedAT != "" {
+		return false
+	}
 	if a.ExpiresAt <= 0 {
 		return true
 	}
