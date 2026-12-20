@@ -213,6 +213,9 @@ type Status struct {
 	// ShiftBorrowed 该号当前正在借用 Shift 的访问令牌（只读策略运行态，不持久化）。
 	// 面板账号行据此显示「借用 Shift AT」标签，让账户池前端能看见策略真实生效。
 	ShiftBorrowed bool `json:"shift_borrowed,omitempty"`
+	// ShiftState Shift 侧的实时状态：official_active=官方客户端正在使用（冻结）；
+	// revoked=已吊销/需重新登录（冻结且不借用）；normal=普通借用；空=未参与借用。
+	ShiftState string `json:"shift_state,omitempty"`
 	// ShiftBorrowVirtual 该号是「Shift 借用槽位」：不持有本地凭据，只靠 Shift AT 工作。
 	// 面板据此显示「借用槽位」标签，避免运维误以为这是需重新登录的坏号。
 	ShiftBorrowVirtual bool      `json:"shift_borrow_virtual,omitempty"`
@@ -377,6 +380,8 @@ type entry struct {
 	// shiftBorrowed 正在借用 Shift AT（纯运行态，不落盘）。与 shiftHeld 正交：
 	// 借用中但 Shift 归属为 shift/web2api 时不冻结；面板账号行据此展示借用来源。
 	shiftBorrowed bool
+	// shiftState Shift 侧实时状态（纯运行态，不落盘）：official_active / revoked / normal。
+	shiftState string
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group string
@@ -560,7 +565,7 @@ func (e *entry) windowTokens(model string, window time.Duration, now time.Time) 
 // 连败降权与冷却/熔断同入本判定（取更长者不叠加：三个截止是并列的或门，
 // 只要任一未到期即不可选，天然「并存取更远者」——不需要显式比较长短）。
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || e.shiftState == ShiftStateRevoked {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -581,7 +586,7 @@ func (e *entry) healthy(now time.Time) bool {
 // healthyForModel 与 ServableNow 共用本谓词，保证 chat 选号与探活口径一致。
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
-	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || e.shiftState == ShiftStateRevoked || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
 		return false
 	}
 	for _, mc := range e.modelCooldowns {

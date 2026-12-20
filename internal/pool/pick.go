@@ -425,7 +425,7 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if realm != "" && e.a.Realm() != realm {
 			continue // 域过滤：池内跨 realm 的冷却账号不参与本 realm 兜底
 		}
-		if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
+		if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || e.shiftState == ShiftStateRevoked {
 			continue // 禁用/暂停选号/官方客户端占用（手动标记或自动检测）的账号永不参与兜底
 		}
 		if e.modelCooled(now, model) {

@@ -548,6 +548,7 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		// Shift 借用策略的冻结/借用账号数：账户池行内徽标与顶部占用徽标据此实时展示。
 		"shift_held":             len(p.cfg.Pool.ShiftHeldUIDs()),
 		"shift_borrowed":         len(p.cfg.Pool.ShiftBorrowedUIDs()),
+		"shift_revoked":          len(p.cfg.Pool.ShiftRevokedUIDs()),
 		"held_total":             allHeld,
 		"official_hold_enabled":  p.cfg.OfficialHoldEnabled,
 		"desktop_detect_enabled": p.cfg.DesktopDetectEnabled,

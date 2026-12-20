@@ -740,6 +740,7 @@ function syncAccSelBar() {
    刷新/重开保持该选择——运营常用「正常」视图，不必每次重选。空值 = 删键 = 全部。 */
 const ACC_STATES = [
   ['revoke_blocked', 'revoke 待接回'],
+  ['shift_revoked', 'Shift 已吊销'],
   ['reauth', '待重登'], ['restricted', '上游封禁'], ['renew_dead', '续期失效'],
   ['session_dead', '疑似登录失效'], ['disabled', '其它禁用'], ['paused', '已暂停选号'],
   ['official_held', '官方客户端占用'],
@@ -754,6 +755,8 @@ let accStateFilter = prefGet('accState');
    - 其余 → 服务端 auth_state（正常）。
    这样「正常」= 真正在选号池里的号，暂停号不再混在里面数。 */
 function accStateOf(s) {
+  // Shift 侧已吊销/需重新登录：优先展示真实状态，便于筛出后去 Shift 重登。
+  if (s.shift_state === 'revoked') return 'shift_revoked';
   // revoke 是上游明确撤销 token family，优先于 auth_state/占用/暂停展示。
   if (s.revoke_blocked) return 'revoke_blocked';
   const st = s.auth_state || '';
@@ -900,7 +903,11 @@ function renderAccounts(list) {
     // 标签直接取服务端 auth_state（issue #338）：/healthz 的 reauth_required 与面板 tag
     // 必须同源。此前前端自己判 session_dead_fails>0 打「待重登」，而真正被禁的 reauth 号
     // 只显示「已禁用」——于是 healthz 说 6 个、面板上数不出 6 个。
-    if (s.revoke_blocked) {
+    if (s.shift_state === 'revoked') {
+      cls = 'off held';
+      tag = '<span class="tag bad" title="Shift 侧该账号已吊销/需重新登录；面板已冻结该号全部上游操作且不借用失效令牌，请先在 Shift 重新登录">Shift 已吊销 · 需重新登录</span>';
+    }
+    else if (s.revoke_blocked) {
       cls = 'off';
       const rvTitle = '上游已撤销 token family；已停刷。重登后点「接回」写回新代次。' +
         (s.revoke_detail ? '\n证据：' + s.revoke_detail : '');
@@ -913,7 +920,7 @@ function renderAccounts(list) {
     }
     // 官方客户端占用冻结：比暂停更强——选号 + 签到/保活/余额/活跃/旅行/成长/配额扫描全停。
     // desktop_held=客户端在线自动冻结（不可人工解除），official_held=手动标记。
-    else if (s.shift_held) { cls = 'off held'; tag = '<span class="tag warn">Shift 归属官方客户端 · 自动冻结</span>'; }
+    else if (s.shift_held) { cls = 'off held'; tag = '<span class="tag warn" title="Shift 归属记录显示该账号正被官方客户端使用；网关已冻结该号全部上游操作，切换/退出官方客户端后自动恢复">官方客户端正在使用 · 自动冻结</span>'; }
     else if (s.desktop_held) { cls = 'off held'; tag = '<span class="tag warn">官方客户端使用中 · 自动冻结</span>'; }
     else if (s.official_held) {
       cls = 'off held';
@@ -1015,9 +1022,12 @@ function renderAccounts(list) {
     // 会反复点、以为「怎么又不生效」。禁用它们，并把原因写进 title。
     // 注意：停「选号」的暂停/解冻按钮不在此列——它们不动上游，且「解除占用」必须留着。
     const revokeOn = !!s.revoke_blocked;
-    const held = s.official_held || s.desktop_held || s.shift_held || revokeOn;
+    const shiftRevoked = s.shift_state === 'revoked';
+    const held = s.official_held || s.desktop_held || s.shift_held || revokeOn || shiftRevoked;
     const heldDis = held ? ' disabled' : '';
-    const heldTitle = revokeOn
+    const heldTitle = shiftRevoked
+      ? ' title="Shift 已吊销/需重新登录：网关已冻结该号全部上游操作且不借用失效令牌，请先在 Shift 重新登录"'
+      : revokeOn
       ? ' title="revoke 已停刷：重登并接回 profile 后再试"'
       : ' title="官方客户端占用中（含 Shift 归属 official_client）：网关已冻结该号全部上游操作，退出客户端/解除占用后恢复"';
     // 无个人成长体系的账号（企业版 / 静态 API Key）：签到与成长任务端点在上游对自己
@@ -1070,8 +1080,8 @@ function renderAccounts(list) {
         // 官方占用冻结：official_held=手动标记（可解除）；desktop_held=客户端在线
         // 自动冻结（人工无权解除，退出客户端/切号自动恢复）。占用期间不暴露
         // pause/resume，避免用暂停冒充解除。
-        ((s.desktop_held || s.shift_held)
-                ? '<button class="xs ghost" disabled title="' + (s.shift_held ? 'Shift 归属官方客户端，自动冻结中；Shift 侧转交回 web2api 后自动恢复' : '官方客户端在线，自动冻结中；退出客户端或切换账号后自动恢复') + '">自动冻结中</button>'
+        ((s.desktop_held || s.shift_held || shiftRevoked)
+                ? '<button class="xs ghost" disabled title="' + (shiftRevoked ? 'Shift 已吊销/需重新登录：请先在 Shift 重新登录该账号' : (s.shift_held ? 'Shift 账号正被官方客户端使用，自动冻结中；退出官方客户端或切换账号后自动恢复' : '官方客户端在线，自动冻结中；退出客户端或切换账号后自动恢复')) + '">' + (shiftRevoked ? '需重新登录' : '自动冻结中') + '</button>'
                 : s.official_held ? (holdOn
                 ? '<button class="xs warn" data-a="unhold" data-u="' + esc(s.uid) + '" title="解除官方占用：恢复选号与全部自动任务">解除</button>'
                 : '<button class="xs ghost" disabled title="官方占用冻结功能未启用">占用中</button>')
@@ -1313,11 +1323,12 @@ function renderOfficialHoldBadge(d) {
   const manual = Number(d.official_held) || 0;
   const auto = Number(d.desktop_held) || 0;
   const shift = Number(d.shift_held) || 0;
-  const total = d.held_total != null ? (Number(d.held_total) || 0) : (manual + auto + shift);
+  const revoked = Number(d.shift_revoked) || 0;
+  const total = d.held_total != null ? (Number(d.held_total) || 0) : (manual + auto + shift + revoked);
   const autoOn = typeof desktopDetectEnabled !== 'undefined' && desktopDetectEnabled === true;
   ohBadge.className = 'tag ' + (officialHoldEnabled || autoOn ? 'warn' : 'off');
   ohBadge.textContent = (officialHoldEnabled || autoOn)
-    ? '官方占用冻结：已启用 · ' + total + ' 个占用（自动 ' + auto + ' / 手动 ' + manual + ' / Shift ' + shift + '）'
+    ? '官方占用冻结：已启用 · ' + total + ' 个占用（自动 ' + auto + ' / 手动 ' + manual + ' / Shift ' + shift + (revoked ? ' / Shift 吊销 ' + revoked : '') + '）'
     : '官方占用冻结：未启用（需在 config.json 设 pool.official_hold.enabled 或 desktop_detect.enabled=true）';
   ohBadge.title = autoOn
     ? '客户端在线且认证 uid 命中即自动冻结，退出客户端/切号自动恢复（不可人工解除）；也可在账号行手动「标记/解除」。'
@@ -3610,7 +3621,7 @@ async function loadShiftAccounts() {
       }
     }
     shiftSelected.clear();
-    for (const a of shiftAccounts) if (a.selected || a.in_pool) shiftSelected.add(a.uid);
+    for (const a of shiftAccounts) if ((a.selected || a.in_pool) && a.shift_state !== 'revoked') shiftSelected.add(a.uid);
     renderShiftAccounts();
     const note = $('shiftAccountsNote');
     if (note) note.textContent = '扫描到 ' + shiftAccounts.length + ' 个账号 · 已勾选 ' + shiftSelected.size + ' 个';
@@ -3627,15 +3638,23 @@ async function loadShiftAccounts() {
 }
 
 function shiftTokenText(s) {
+  if (s === 'revoked') return '<span class="tag bad">已吊销 · 需重新登录</span>';
   if (s === 'expired') return '<span style="color:var(--warn)">已过期</span>';
   if (s === 'missing') return '<span style="color:var(--warn)">无令牌</span>';
   if (s === 'ready') return '<span style="color:var(--ok)">可用</span>';
   return '—';
 }
+function shiftAccountStateText(a) {
+  if (a.shift_state === 'revoked' || a.token_status === 'revoked') return shiftTokenText('revoked');
+  if (a.shift_state === 'official_active') return '<span class="tag warn">官方客户端正在使用</span>';
+  return shiftTokenText(a.token_status);
+}
 function shiftPoolText(a) {
   if (!a.in_pool) return '<span class="hint">未入池</span>';
   const bits = [];
-  if (a.borrowed) bits.push('<span style="color:var(--ok)">借用中</span>');
+  if (a.shift_state === 'revoked') bits.push('<span style="color:var(--bad)">已冻结 · 不借用失效令牌</span>');
+  else if (a.shift_state === 'official_active') bits.push('<span style="color:var(--warn)">官方客户端占用 · 已冻结</span>');
+  else if (a.borrowed) bits.push('<span style="color:var(--ok)">借用中</span>');
   else if (a.virtual) bits.push('借用槽位');
   else bits.push('自有凭据');
   if (a.disabled) bits.push('<span style="color:var(--warn)">禁用</span>');
@@ -3651,22 +3670,24 @@ function renderShiftAccounts() {
   }
   body.innerHTML = shiftAccounts.map(a => {
     const uid = String(a.uid || '');
-    const checked = shiftSelected.has(uid) ? 'checked' : '';
+    const revoked = a.shift_state === 'revoked' || a.token_status === 'revoked';
+    const checked = (!revoked && shiftSelected.has(uid)) ? 'checked' : '';
     const credits = a.credits == null ? '—'
       : (Number(a.credits_total) === -1 ? '不限' : fmtCredit(a.credits) + (Number(a.credits_total) > 0 ? '/' + fmtCredit(a.credits_total) : ''));
     return '<tr>'
-      + '<td><input type="checkbox" data-shift-uid="' + esc(uid) + '" ' + checked + ' aria-label="选择 ' + esc(a.nickname || uid) + '"></td>'
+      + '<td><input type="checkbox" data-shift-uid="' + esc(uid) + '" ' + checked + (revoked ? ' disabled title="已吊销，需先在 Shift 重新登录"' : '') + ' aria-label="选择 ' + esc(a.nickname || uid) + '"></td>'
       + '<td>' + esc(a.nickname || uid) + (a.phone ? ' <span class="hint">' + esc(a.phone) + '</span>' : '') + '</td>'
       + '<td class="mono" title="' + esc(uid) + '">' + esc(uid.slice(0, 8)) + (uid.length > 8 ? '…' : '') + '</td>'
       + '<td class="mono" title="' + esc(a.id || '') + '">' + esc(a.id ? String(a.id).slice(0, 8) : '—') + (a.id && String(a.id).length > 8 ? '…' : '') + '</td>'
       + '<td class="num">' + credits + '</td>'
-      + '<td>' + shiftTokenText(a.token_status) + '</td>'
+      + '<td>' + shiftAccountStateText(a) + '</td>'
       + '<td>' + shiftPoolText(a) + '</td>'
       + '</tr>';
   }).join('');
   body.querySelectorAll('input[data-shift-uid]').forEach(cb => {
     cb.onchange = () => {
       const uid = cb.dataset.shiftUid;
+      if (cb.disabled) { cb.checked = false; shiftSelected.delete(uid); return; }
       if (cb.checked) shiftSelected.add(uid); else shiftSelected.delete(uid);
       const note = $('shiftAccountsNote');
       if (note) note.textContent = '扫描到 ' + shiftAccounts.length + ' 个账号 · 已勾选 ' + shiftSelected.size + ' 个';
@@ -3682,8 +3703,9 @@ async function addSelectedShiftAccounts() {
   btn.disabled = true;
   try {
     const r = await api('shift_borrow/accounts', { method: 'POST', body: JSON.stringify({ uids }) });
+    const skipped = (r.unknown ? r.unknown.length : 0) + (r.revoked ? r.revoked.length : 0);
     toast('已添加 ' + (r.added || 0) + ' 个，已在池 ' + (r.already || 0) + ' 个'
-      + (r.unknown && r.unknown.length ? '，跳过 ' + r.unknown.length + ' 个' : ''), 'ok');
+      + (skipped ? '，跳过 ' + skipped + ' 个（找不到/已吊销）' : ''), 'ok');
     await loadShiftAccounts();
     if (typeof invalidatePackages === 'function') invalidatePackages();
     if (typeof loadOverview === 'function') loadOverview(true);

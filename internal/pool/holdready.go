@@ -17,12 +17,19 @@ func (p *Pool) SetHoldReady(ready bool) { p.holdReady.Store(ready) }
 // HoldReady 报告首轮官方客户端检测是否已完成。false 时所有主动操作必须停手。
 func (p *Pool) HoldReady() bool { return p.holdReady.Load() }
 
-// Held 报告该 uid 是否被任一冻结来源占用（人工标记 ∪ 客户端登录自动检测 ∪ Shift 归属冻结）。
+// Shift 侧实时状态（写入 Status.ShiftState，纯运行态）。
+const (
+	ShiftStateOfficial = "official_active" // 官方客户端正在使用 → 冻结
+	ShiftStateRevoked  = "revoked"         // 已被吊销/需重新登录 → 冻结且不借用
+	ShiftStateNormal   = "normal"          // 正常借用
+)
+
+// Held 报告该 uid 是否被任一冻结来源占用（人工标记 ∪ 客户端登录自动检测 ∪ Shift 归属冻结 ∪ Shift 已吊销）。
 func (p *Pool) Held(uid string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if e, ok := p.byUID[uid]; ok {
-		return e.officialHeld || e.desktopHeld || e.shiftHeld
+		return e.officialHeld || e.desktopHeld || e.shiftHeld || e.shiftState == ShiftStateRevoked
 	}
 	return false
 }
@@ -71,6 +78,42 @@ func (p *Pool) ShiftBorrowed(uid string) bool {
 		return e.shiftBorrowed
 	}
 	return false
+}
+
+// SetShiftState 由 Shift 借用扫描器写入 Shift 侧实时状态；幂等，纯内存不落盘。
+func (p *Pool) SetShiftState(uid string, state string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.shiftState == state {
+		return false
+	}
+	e.shiftState = state
+	return true
+}
+
+// ShiftStateOf 返回该 uid 当前的 Shift 侧状态（空 = 未参与借用）。
+func (p *Pool) ShiftStateOf(uid string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if e, ok := p.byUID[uid]; ok {
+		return e.shiftState
+	}
+	return ""
+}
+
+// ShiftRevokedUIDs 返回当前 Shift 侧已吊销/需重新登录的 uid（排序稳定，面板徽标用）。
+func (p *Pool) ShiftRevokedUIDs() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := []string{}
+	for uid, e := range p.byUID {
+		if e.shiftState == ShiftStateRevoked {
+			out = append(out, uid)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // CanTouch 判断是否可以对该 uid 发起任何上游操作（含只读查询与探针）。
