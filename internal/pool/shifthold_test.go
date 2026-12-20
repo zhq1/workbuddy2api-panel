@@ -144,3 +144,57 @@ func TestCanTouchRejectsShiftBorrow(t *testing.T) {
 		t.Fatalf("解除借用后应恢复 CanTouch: borrowOnly=%v canTouch=%v", p.ShiftBorrowOnly("u-own"), p.CanTouch("u-own"))
 	}
 }
+
+// 覆盖矩阵 SB-POOL-05：出站收口 Dispatchable 与任务守卫 CanTouch 职责分离——
+// 借用号必须允许出站（网关推理/目录拉取，此前误用 CanTouch 导致 fetch models 报
+// account held），但写任务仍被 CanTouch 拒绝；冻结/吊销/首检未就绪时出站一律拒绝。
+// 编号 SB-POOL-05 | 场景 借用号出站放行 vs 任务拦截 | 输入 虚拟槽位/借用中/正常/frozen/revoked/holdReady=false |
+// 预期 Dispatchable 放行借用号、拒绝冻结号；CanTouch 拒绝借用号与冻结号 | 实际 Pool 断言 | 覆盖目标 AllowDispatch 回归
+func TestDispatchableAllowsShiftBorrow(t *testing.T) {
+	p := New("")
+	defer p.Close()
+	p.SetHoldReady(true)
+	v := &auth.Auth{UID: "v-borrow", ShiftBorrowVirtual: true}
+	v.SetBorrowedAccessToken("shift-at")
+	p.Add(v)
+	if !p.SetShiftBorrowed("v-borrow", true) {
+		t.Fatal("set shift borrowed failed")
+	}
+	if !p.Dispatchable("v-borrow") {
+		t.Fatal("借用号出站（chat/目录拉取）必须放行 Dispatchable")
+	}
+	if p.CanTouch("v-borrow") {
+		t.Fatal("借用号写任务必须仍被 CanTouch 拒绝")
+	}
+	// 借用号被官方占用冻结：出站同样拒绝。
+	p.SetShiftHeld("v-borrow", true)
+	if p.Dispatchable("v-borrow") {
+		t.Fatal("冻结借用号不得出站")
+	}
+	p.SetShiftHeld("v-borrow", false)
+	// 借用号吊销：出站拒绝。
+	p.SetShiftState("v-borrow", ShiftStateRevoked)
+	if p.Dispatchable("v-borrow") {
+		t.Fatal("吊销借用号不得出站")
+	}
+	p.SetShiftState("v-borrow", ShiftStateNormal)
+	if !p.Dispatchable("v-borrow") {
+		t.Fatal("恢复 normal 后应允许出站")
+	}
+	// 普通号借用中：出站放行、CanTouch 拒绝。
+	own := &auth.Auth{UID: "u-own", AccessToken: "own-at", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	own.SetBorrowedAccessToken("shift-at-2")
+	p.Add(own)
+	p.SetShiftBorrowed("u-own", true)
+	if !p.Dispatchable("u-own") || p.CanTouch("u-own") {
+		t.Fatalf("借用中普通号 dispatch=%v touch=%v want true/false", p.Dispatchable("u-own"), p.CanTouch("u-own"))
+	}
+	// 首检未就绪：出站与任务一律拒绝。
+	p.SetHoldReady(false)
+	if p.Dispatchable("u-own") || p.CanTouch("u-own") {
+		t.Fatal("holdReady=false 必须拒绝出站与任务")
+	}
+	if p.Dispatchable("unknown-uid") {
+		t.Fatal("unknown uid 不应放行")
+	}
+}
