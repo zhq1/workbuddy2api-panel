@@ -399,6 +399,8 @@ func NewHandler(cfg Config) *Handler {
 	// /v1/models 是双协议共用端点：Anthropic 官方 SDK 用 x-api-key，
 	// OpenAI 系客户端用 Bearer，两种携带方式都必须放行（见 withDualAuth）。
 	h.mux.HandleFunc("GET /v1/models", h.withDualAuth(h.models))
+	// Codex 原生模型目录（issue #406）：{"models":[...]}，供 Codex 桌面端的 model_catalog_url 拉取。
+	h.mux.HandleFunc("GET /codex/models", h.withAuth(h.codexModels))
 	h.mux.HandleFunc("GET /v1/capacity", h.withAuth(h.capacity))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
@@ -1044,7 +1046,23 @@ func (h *Handler) modelList() []map[string]any {
 	// 付费变体（ModelRateLimitCap.paidId）：官方客户端把付费档并进免费那一行，
 	// 所以它不在客户端菜单里；但网关用户可以显式点名它、按积分续跑（#310），
 	// 不列出来客户端就发现不了。与出图条目同形态：纯附加字段，不改既有条目。
-	out = append(out, h.paidVariantEntries()...)
+	// 若付费变体本身也出现在主目录中（如 cn:hy4flash），跳过重复条目。
+	seenIDs := make(map[string]bool, len(out))
+	for _, e := range out {
+		if id, _ := e["id"].(string); id != "" {
+			seenIDs[id] = true
+		}
+	}
+	for _, e := range h.paidVariantEntries() {
+		id, _ := e["id"].(string)
+		if id != "" && seenIDs[id] {
+			continue
+		}
+		if id != "" {
+			seenIDs[id] = true
+		}
+		out = append(out, e)
+	}
 	disambiguatePromoNames(out)
 	// 精确路由名透出（对齐上游 #20）：match 不含通配、规则确实会命中、且目标条目在
 	// 本次可见列表里时，克隆目标条目、以 match 为 id 列出并附 routed_to。客户端只
@@ -1207,8 +1225,9 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	}
 	// 失败负缓存：冷却期内不再请求上游。
 	if !dynamicModelsCache.lastFail.IsZero() && time.Since(dynamicModelsCache.lastFail) < modelsFetchFailCooldown {
+		stale := dynamicModelsCache.ids
 		dynamicModelsCache.RUnlock()
-		return nil
+		return stale
 	}
 	dynamicModelsCache.RUnlock()
 
@@ -1230,12 +1249,15 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 		if err == nil {
 			err = fmt.Errorf("models api returned empty list")
 		}
-		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（%s 内不再重试，cn: 模型暂不列出）: %v",
+		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（%s 内不再重试，先沿用上次成功快照）: %v",
 			modelsFetchFailCooldown, err)
 		dynamicModelsCache.Lock()
 		dynamicModelsCache.lastFail = time.Now()
+		stale := dynamicModelsCache.ids
 		dynamicModelsCache.Unlock()
-		return nil
+		// 失败回退：TTL 已过也先沿用上次成功快照——直接返回空会让 /v1/models 的
+		// cn: 段整段消失（客户端缓存随之清空），等下一次拉取成功才回来。
+		return stale
 	}
 	dynamicModelsCache.Lock()
 	dynamicModelsCache.ids = infos
@@ -1721,6 +1743,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	queueWaited := false
 	// slotWaited 本次请求是否已经为「号都在途占满」等过一轮名额（issue #117）。
 	slotWaited := false
+	// paramInvalidRetried 本次请求是否已为 11133（模型供应商拒绝参数）同号重试过一次。
+	// 11133 的既定口径是请求级 fail-fast（同 body 换号也拒），但线上实测它也会偶发：
+	// 2026-12-18 postlook-client 会话 13:46:17 被 11133 拒，19s 后下一轮（236K 前缀与
+	// 3 张图完全相同）就成功了，且上游拒前已烧 7.4s（不像参数校验的秒拒）。故给一次
+	// 同号重试（保住账号级前缀缓存，不换号不罚号、不占 MaxRotate 槽位），仍 11133
+	// 才按原样 400 透传。
+	paramInvalidRetried := false
+	// afterToolsApplied 本次请求是否已做过 11153 修复（工具结果与尾部 user 之间
+	// 插空 assistant，见 upstream/aftertools.go）。只做一次：形态修过仍被拒就是
+	// 同一形态的确定性拒绝，重复插只会改坏历史。
+	afterToolsApplied := false
+	// paramInvalidRetryUID 非空 = 下一轮要钉死用这个账号重试（11133 偶发重试：同号才能
+	// 保住账号级前缀缓存，换号就是几十万 token 的全量 miss）。
+	paramInvalidRetryUID := ""
 
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
@@ -1759,12 +1795,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		stickyModel = "global:" + bareModel
 	}
 	stickyUID := ""
-	if stickAllowed && h.cfg.Session != nil && bindKey != "" {
+	// 今日到期积分优先清仓（硬路由）开启期间绕过会话粘性：请求每次按池内今日到期
+	// 顺序重新选号（含切号导致的前缀缓存失效），不再把会话钉在旧绑定号上。
+	// 关闭后粘性自动恢复；已存在的绑定保留到 TTL 过期。
+	followExpiringToday := h.cfg.Pool.ExpiringTodayFirst()
+	if stickAllowed && h.cfg.Session != nil && bindKey != "" && !followExpiringToday {
 		// 按模型解析：绑定号在**当前模型**被 6004 限额时视为不可用 → 重新分配，
 		// 而不是钉在限额号上反复失败（"限额后换不动号"的正解）。
 		// 用 routeModel 而非 peek.Model（issue #30）：映射后必须按真实模型的
 		// 可用性口径判绑定，别名名不在任何账本里。
 		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModel); ok {
+			stickyUID = uid
+		}
+	}
+	// 降级换模型后按新模型重解析粘性（issue #407）：全池原模型 6004 时上面的
+	// ResolveForModel 可用集合为空 → stickyUID 空，降级模型上每轮加权随机选号
+	// （报告实测：同一会话降级后 423 个请求切号 278 次）。降级真正改掉 curModel
+	// 的两个入口（tryPoolQuotaFallback / 无号降级分支）按新模型重解析：绑定号对
+	// 降级模型仍可用 → 原地保号；不可用 → 重新分配并重绑，与「一开始就请求
+	// 降级模型」的粘性语义一致。model-first 同账号重试路径刻意不调：那里的既定
+	// 语义是 sticky 保持、不重绑。
+	stickyModelFor := func(m string) string {
+		if realm == "global" && !strings.Contains(m, ":") {
+			return "global:" + m
+		}
+		return m
+	}
+	resolveSticky := func() {
+		if !stickAllowed || h.cfg.Session == nil || bindKey == "" || followExpiringToday {
+			return
+		}
+		stickyUID = ""
+		if uid, ok := h.cfg.Session.ResolveForModel(bindKey, stickyModelFor(curModel)); ok {
 			stickyUID = uid
 		}
 	}
@@ -2041,6 +2103,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		applyFallback(to)
 		st.modelEff = to
 		clear(tried)
+		resolveSticky()
 		return true
 	}
 	for i := 0; i < h.cfg.MaxRotate; i++ {
@@ -2067,7 +2130,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// acct==nil 的 fallback/429 出口。这保证「最后一个号 6004」也能进入备用模型，
 		// 不会因为 for i < MaxRotate 的条件先退出循环。
 		var acct *auth.Auth
-		if !accountBudgetSpent && stickyUID != "" {
+		if paramInvalidRetryUID != "" {
+			// 11133 偶发重试：钉死同号（不走 sticky / tried 路径）。该号若已不可用
+			// （冷却 / 在途占满 / 模型限额）→ PickByUIDForModel 返回 nil，下面照常回落常规选号。
+			acct = h.cfg.Pool.PickByUIDForModel(paramInvalidRetryUID, curModel)
+			paramInvalidRetryUID = ""
+			if acct != nil && realm != "" && acct.Realm() != realm {
+				acct = nil
+			}
+		} else if !accountBudgetSpent && stickyUID != "" {
 			// 本地配额是选号前判据：粘性号到线也必须让路，不能因为「粘性」绕过。
 			// ★这里用 Unbind 而不是 Demote：配额是按天（到 reset 才恢复）的结构性不可用，
 			// 到 reset 时前缀缓存早已过期，「保留暖号」收益接近零，却会长期占掉
@@ -2120,6 +2191,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				log.Printf("model fallback: %s -> %s (no account for model, 6004 blocked)", curModel, to)
 				if applyFallback(to) {
 					st.modelEff = to
+					resolveSticky()
 					// 新模型有自己的一张 tried 表；原模型上试过的账号不会带过去。
 					accountTries = 0
 					accountBudgetSpent = false
@@ -2308,6 +2380,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		var hopTiming upstream.ChatTiming
 		// 按模型的首字节策略（upstream.model_header_timeout_seconds）需要当前模型名。
 		chatMeta.Model = curModel
+		// 11153 记忆：该模型拒过「工具结果后直接跟 user」的历史 → 出站前先补空
+		// assistant（aftertools.go），不必每条都先吃一次 400 再重试。
+		body = upstream.ReplyAfterToolsIfKnown(bareModel, body)
 		rc, status, respBody, terr := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, body, clientIP, chatMeta, &hopTiming)
 		// 11-128 / 11128「请求被拦截，请重新发送」：上游渠道校验的**建议重发**暂停，
 		// 不是对报文本身的判决。同一账号、同一 body 重发最多 advisoryResendMax 次
@@ -2417,6 +2492,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.status = http.StatusBadRequest
 				st.outcome = reqlog.OutcomeHTTPError
 				return
+			}
+			// 11153「the conversation must end with a user message」：个别模型拒绝
+			// 「工具结果后直接跟用户消息」的历史。请求形态问题、与账号无关（换号必然
+			// 再撞）：在工具结果与尾部 user 之间补一条空 assistant 后重试一次，不罚号、
+			// 不占轮转预算；后续同模型请求由上面的记忆直修，不再先吃一次 400。
+			if !afterToolsApplied && upstream.IsAfterToolsRefused(string(respBody)) {
+				if fixed, ok := upstream.ReplyAfterTools(body); ok {
+					body = fixed
+					afterToolsApplied = true
+					upstream.RememberAfterTools(bareModel)
+					delete(triedFor(curModel), acct.UID)
+					failKeepBinding(acct.UID)
+					log.Printf("WARN: [server] 11153 acct=%s model=%s: inserted empty assistant between tool result and user message, retry once",
+						logfmt.Label(acct.UID, acct.Nickname), bareModel)
+					i--
+					continue
+				}
 			}
 			// ⭐ 模型降级（pool.model_fallback）：**仅 6004 模型级限流**触发。
 			//
@@ -2675,6 +2767,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 「全号轮转同样被拒」；11151 的空段本该在出站前就补掉，走到这里是兜底；
 			// 11102 见 issue #280：模型 id 不存在时三个号 4.1s 一字不差）
 			if kind == upstream.ErrBadParams || kind == upstream.ErrModelParamInvalid || kind == upstream.ErrEmptyContent || kind == upstream.ErrModelMissing {
+				// 11133 偶发：同号重试一次（见 paramInvalidRetried 注释）。
+				if kind == upstream.ErrModelParamInvalid && upstream.IsModelParamInvalid(string(respBody)) && !paramInvalidRetried {
+					paramInvalidRetried = true
+					log.Printf("retry: model=%s acct=%s upstream 11133 model_param_invalid（疑似偶发），%s 后同号重试一次",
+						bareModel, acct.UID, paramInvalidRetryWait)
+					if !sleepCtx(r.Context(), paramInvalidRetryWait) {
+						break // 客户端已断连：不必再试
+					}
+					failKeepBinding(acct.UID)
+					paramInvalidRetryUID = acct.UID // 下一轮钉死同号（保住前缀缓存）
+					i--                             // 重试不消耗 MaxRotate 槽位
+					continue
+				}
 				code, fallback := "bad_params", "chat request body was rejected by upstream"
 				switch kind {
 				case upstream.ErrModelParamInvalid:
@@ -2744,7 +2849,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.BlockModelClear(acct.UID, curModel)
 		// 粘性跟随最终成功号：本轮成功的账号成为该会话的粘性绑定（覆盖旧绑定）。
 		// 若 sticky 号失败、轮换到别的号成功，这里把会话重绑到新号，多轮对话下一跳不再随机抽。
-		if stickAllowed && bindKey != "" && h.cfg.Session != nil {
+		// 今日到期硬路由开启期间不写绑定（下次请求仍按池内今日到期顺序选号）。
+		if stickAllowed && bindKey != "" && h.cfg.Session != nil && !followExpiringToday {
 			h.cfg.Session.Bind(bindKey, acct.UID)
 		}
 		if peek.Stream && !h.cfg.PseudoStream {
@@ -2757,7 +2863,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// max_tokens 补回可用值（与出站抬额度同一口径、按目录封顶，见 upstream.OutputBudgetFloor）。
 			cont := newContinueReaderWithFloor(r.Context(), h.cfg.Upstream, acct, body, clientIP, chatMeta, rc,
 				h.cfg.Upstream.OutputBudgetFloor(acct.Realm(), curModel, hopTiming.Effort))
-			cont.narrationOff = h.loadLive().NarrationOff
+			live := h.loadLive()
+			cont.narrationOff = live.NarrationOff
+			cont.toolOnlyOff = live.ToolOnlyOff
 			defer cont.Close()
 			stats := newChatStatsReaderSince(cont, st.start)
 			// 🔴 2026-12-11 用户：「请求上下文…只有提示词显示，这个更新下全部显示」。
@@ -3044,7 +3152,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			st.status = http.StatusOK
 			cont := newContinueReaderWithFloor(r.Context(), h.cfg.Upstream, acct, body, clientIP, chatMeta, rc,
 				h.cfg.Upstream.OutputBudgetFloor(acct.Realm(), curModel, hopTiming.Effort))
-			cont.narrationOff = h.loadLive().NarrationOff
+			live := h.loadLive()
+			cont.narrationOff = live.NarrationOff
+			cont.toolOnlyOff = live.ToolOnlyOff
 			cont.pseudo = true
 			stats := newChatStatsReaderSince(cont, st.start)
 			stopKeepalive := upstream.PseudoKeepalive(w, h.cfg.HeadKeepalive)

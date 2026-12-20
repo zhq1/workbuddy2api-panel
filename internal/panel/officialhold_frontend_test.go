@@ -35,6 +35,7 @@ const ctx = {
   syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
   accSel: new Set(), syncAccSelBar: () => {}, officialHoldEnabled: false,
   rateLimitRowsHtml: () => '', formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>', pkExpiryText: () => '0m',
   disabledKind: reason => { const r = String(reason||'').toLowerCase();
     if (/11140|banned|restricted|request illegal/.test(r)) return { label:'上游封禁', tone:'bad', action:'' };
     if (/12153/.test(r)) return { label:'登录失效', tone:'bad', action:'' };
