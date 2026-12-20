@@ -382,6 +382,10 @@ type entry struct {
 	shiftBorrowed bool
 	// shiftState Shift 侧实时状态（纯运行态，不落盘）：official_active / revoked / normal。
 	shiftState string
+	// shiftFailedAT 上次收到网关 401 且 Shift 重扫未换新的借用 AT（纯运行态）。
+	// 非空且 Shift 当前 AT 仍等于它时保持 revoked 冻结，防止同一失效 AT 反复打 401；
+	// Shift 换成新 AT 后扫描器清除并自动恢复。
+	shiftFailedAT string
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group string

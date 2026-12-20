@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 覆盖矩阵 SB-AUTH-01：借用令牌设置/更新/清除，AccessTokenValue 优先返回借用令牌。
@@ -68,5 +69,31 @@ func TestBorrowedAccessTokenNeverPersisted(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "own-at") {
 		t.Fatal("own AT missing from saved auth file")
+	}
+}
+
+// 覆盖矩阵 SB-AUTH-03：借用槽位/借用中的账号永不触发面板刷新（NeedsRefresh 恒 false），
+// 清除借用后自有凭据恢复原判据。避免请求路径每请求撞一次 RefreshGuard 打噪音日志、
+// 也让 401 路径不再误走 refresh 求证。
+func TestBorrowedNeverNeedsRefresh(t *testing.T) {
+	v := &Auth{UID: "v1", ShiftBorrowVirtual: true}
+	if v.NeedsRefresh(time.Hour) {
+		t.Fatal("虚拟借用槽位不得判定需要刷新")
+	}
+	a := &Auth{UID: "u1", AccessToken: "own-at", RefreshToken: "own-rt", ExpiresAt: 1}
+	if !a.NeedsRefresh(time.Hour) {
+		t.Fatal("自有凭据已过期应需要刷新")
+	}
+	if !a.SetBorrowedAccessToken("shift-at") {
+		t.Fatal("set borrowed failed")
+	}
+	if a.NeedsRefresh(time.Hour) {
+		t.Fatal("借用中的账号不得判定需要刷新")
+	}
+	if !a.ClearBorrowedAccessToken() {
+		t.Fatal("clear borrowed failed")
+	}
+	if !a.NeedsRefresh(time.Hour) {
+		t.Fatal("清除借用后自有过期凭据应恢复需要刷新")
 	}
 }

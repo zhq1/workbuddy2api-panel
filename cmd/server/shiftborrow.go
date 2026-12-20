@@ -641,6 +641,16 @@ func (b *shiftBorrower) scanOnce() {
 			s.Revoked++
 			continue
 		}
+		// 上次网关 401 判失效的 AT 未换新：继续冻结等待 Shift 重登/续期，防同 AT 反复 401。
+		if failedAT := b.pool.ShiftFailedAT(st.UID); failedAT != "" {
+			if failedAT == row.AccessToken {
+				b.clearBorrow(st.UID)
+				b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked)
+				s.Revoked++
+				continue
+			}
+			b.pool.ClearShiftFailedAT(st.UID) // Shift 已换新 AT：解除隔离，走正常借用
+		}
 		// 令牌已过期：绝不注入。回退面板自有凭据，等 Shift 续期后下一轮跟上。
 		if row.tokenExpired(now) {
 			b.clearBorrow(st.UID)

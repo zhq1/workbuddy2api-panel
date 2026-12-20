@@ -119,8 +119,74 @@ func (p *Pool) ShiftRevokedUIDs() []string {
 // CanTouch 判断是否可以对该 uid 发起任何上游操作（含只读查询与探针）。
 // 冻结判定未就绪时一律拒绝；就绪后冻结号拒绝。这是所有入口守卫的统一判据，
 // 禁止各调用方自行只判 Held 而漏掉 HoldReady。
+//
+// Shift 借用槽位/借用中账号同样拒绝：借用只服务网关推理的 AT，补领清扫、
+// 签到、旅行、自动任务等写操作与面板探针都由 Shift 自身负责，面板不得代做
+// （实测借用号被面板任务/请求使用后 1-2 分钟即被上游吊销 session）。
+// 网关 chat 选号走 pool.selectable，不经过 CanTouch，因此推理不受影响。
 func (p *Pool) CanTouch(uid string) bool {
-	return p.holdReady.Load() && !p.Held(uid)
+	if !p.holdReady.Load() {
+		return false
+	}
+	if p.ShiftBorrowOnly(uid) {
+		return false
+	}
+	return !p.Held(uid)
+}
+
+// ShiftBorrowOnly 报告该 uid 是否属于 Shift 只读借用（虚拟槽位或正在借用 AT）。
+// 仅内存态：借用解除且非虚拟槽位后自动恢复 false。
+func (p *Pool) ShiftBorrowOnly(uid string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return shiftBorrowOnlyEntry(p.byUID[uid])
+}
+
+// shiftBorrowOnlyEntry 无锁版判据（调用方需已持 p.mu）：CanTouch 与配额扫描共用。
+func shiftBorrowOnlyEntry(e *entry) bool {
+	return e != nil && (e.shiftBorrowed || (e.a != nil && e.a.ShiftBorrowVirtual))
+}
+
+// MarkShiftAuthFailed 借用号收到网关 401 且 Shift 重扫未换新 AT：本地立即冻结为
+// revoked 并记住失效 AT（纯内存，不写 auths/、不发刷新）。scanOnce 在该 AT 未变化
+// 前持续跳过，Shift 重登/续期换成新 AT 后清除标记并自动恢复借用。
+func (p *Pool) MarkShiftAuthFailed(uid, at string) bool {
+	if at == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	changed := e.shiftFailedAT != at || e.shiftState != ShiftStateRevoked || e.shiftBorrowed
+	e.shiftFailedAT = at
+	e.shiftState = ShiftStateRevoked
+	e.shiftBorrowed = false
+	return changed
+}
+
+// ShiftFailedAT 返回该 uid 上次被判失效的借用 AT（空 = 无）。
+func (p *Pool) ShiftFailedAT(uid string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if e, ok := p.byUID[uid]; ok {
+		return e.shiftFailedAT
+	}
+	return ""
+}
+
+// ClearShiftFailedAT 清除失效标记（Shift 已提供新 AT）。
+func (p *Pool) ClearShiftFailedAT(uid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.shiftFailedAT == "" {
+		return false
+	}
+	e.shiftFailedAT = ""
+	return true
 }
 
 // ShiftHeldUIDs 返回当前因 Shift 归属官方客户端被冻结的 uid（排序稳定，面板徽标用）。
