@@ -22,6 +22,30 @@ let proxyData = null, proxyPage = 1, proxyLoading = false, proxyEditID = null, p
 let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
 let view = 'accounts';
 let overviewData = null, cfgLoaded = null, updateData = null, updateBusy = false;
+/* 本页 app.js 的内容指纹（HTML 里 <script src="app.js?v=xxx"> 注入）。服务重启换新版后，
+   开着的旧页面轮询只更新数据、不重载脚本，新字段永远不显示（「看不到更新」根因）。
+   overview 每次带回服务端 ui_version，与本值不一致就提示刷新，避免用户对着旧界面
+   反复确认「怎么没更新」。document 桩环境下取不到就留空，跳过检测（零回归）。 */
+const UI_VERSION = (() => {
+  try {
+    const s = document.querySelector('script[src*="app.js"]');
+    const m = s && s.src && s.src.match(/[?&]v=([a-f0-9]{16})/);
+    return m ? m[1] : '';
+  } catch (e) { return ''; }
+})();
+let uiStaleNotified = false;
+function checkUIVersion(d) {
+  if (!UI_VERSION || !d || !d.ui_version || d.ui_version === UI_VERSION || uiStaleNotified) return;
+  uiStaleNotified = true;
+  const bar = document.createElement('div');
+  bar.id = 'uiStaleBanner';
+  bar.className = 'ui-stale-banner';
+  bar.innerHTML = '<span>面板已更新，当前页面是旧版本，新功能可能看不到。</span>' +
+    '<button type="button" id="btnUiReload">立即刷新</button>';
+  (document.body || document.documentElement).appendChild(bar);
+  const btn = document.getElementById('btnUiReload');
+  if (btn) btn.onclick = () => location.reload();
+}
 let logPin = true, loginState = null, loginTimer = null, loginStartAt = 0;
 let refTimer = null;
 /* 视图级筛选状态（模块级声明放在文件顶部，避免顶层 go() 早于声明执行时踩 TDZ）。 */
@@ -1302,6 +1326,7 @@ async function loadOverview(quiet) {
   try {
     const d = await api('overview');
     overviewData = d;
+    if (typeof checkUIVersion === 'function') checkUIVersion(d);
     officialHoldEnabled = d.official_hold_enabled === true;
     desktopDetectEnabled = d.desktop_detect_enabled === true;
     if (d.proxy_pool) proxyData = d.proxy_pool;

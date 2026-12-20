@@ -1477,6 +1477,15 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
 .chat-composer .usage { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .chat-layout { height: auto; min-height: 0; } .chat-msgs { height: 52vh; flex: none; } .chat-fld select, .chat-fld input[type=text] { min-width: 120px; } }
 
+
+/* 面板脚本版本漂移提示：服务重启换了新 app.js，但浏览器页面还开着旧脚本时，
+   轮询只换数据不换脚本，新功能看不到。此条固定在顶部提醒用户刷新。 */
+.ui-stale-banner{position:fixed;z-index:60;top:0;left:0;right:0;display:flex;align-items:center;
+  justify-content:center;gap:14px;padding:9px 16px;background:var(--warn-bg,#fff3cd);
+  color:var(--warn-ink,#7a5b00);border-bottom:1px solid var(--warn-line,#e8c84a);
+  font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.12)}
+.ui-stale-banner button{cursor:pointer;border:0;border-radius:5px;padding:5px 12px;
+  background:var(--warn-ink,#7a5b00);color:#fff;font-size:12.5px}
 </style>
 </head>
 <body>
