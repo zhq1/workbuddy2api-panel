@@ -318,10 +318,7 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 	now := time.Now()
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		nickname := strings.TrimSpace(row.Nickname)
-		if nickname == "" {
-			nickname = strings.TrimSpace(row.ProfileRaw.Nickname)
-		}
+		nickname := shiftRowNickname(row)
 		status, inPool := b.pool.Status(row.UID)
 		rec := owners[row.UID]
 		revoked := row.NeedsRelogin || rec.isRevoked() || shiftEvidenceInvalid(failedAt[row.UID], row)
@@ -422,7 +419,7 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 		if a == nil || (a.FilePath == "" && !a.ShiftBorrowVirtual && a.AccessTokenValue() == "" && a.RefreshTokenValue() == "") {
 			na := &auth.Auth{
 				UID:                uid,
-				Nickname:           strings.TrimSpace(row.Nickname),
+				Nickname:           shiftRowNickname(row),
 				Domain:             strings.TrimSpace(row.Domain),
 				ShiftBorrowVirtual: true,
 			}
@@ -430,6 +427,8 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 			b.pool.Add(na)
 			added++
 		} else {
+			// 已有槽位（state 恢复/重启）也要刷新昵称与域，否则旧快照永远显示「未命名」。
+			b.pool.RefreshVirtualIdentity(uid, shiftRowNickname(row), row.Domain)
 			already++
 		}
 	}
@@ -562,19 +561,32 @@ func (b *shiftBorrower) ensureVirtualAccounts(rows map[string]shiftAccountRow) {
 		}
 	}
 	for uid := range want {
+		row := rows[uid]
 		a := b.pool.AuthByUID(uid)
 		if a == nil || (a.FilePath == "" && !a.ShiftBorrowVirtual && a.AccessTokenValue() == "" && a.RefreshTokenValue() == "") {
-			row := rows[uid]
 			na := &auth.Auth{
 				UID:                uid,
-				Nickname:           strings.TrimSpace(row.Nickname),
+				Nickname:           shiftRowNickname(row),
 				Domain:             strings.TrimSpace(row.Domain),
 				ShiftBorrowVirtual: true,
 			}
 			_, _ = na.BackfillRealm()
 			b.pool.Add(na)
+			continue
 		}
+		// 槽位已存在（重启从 state 恢复的占位凭证，或 Shift 侧改名/换域）：
+		// 昵称与域以账号库为准补齐；不改令牌、不写 auths。
+		b.pool.RefreshVirtualIdentity(uid, shiftRowNickname(row), row.Domain)
 	}
+}
+
+// shiftRowNickname 取 Shift 账号展示名：nickname 优先，缺失时回落 profile_raw.nickname。
+// 面板账号列表、槽位注入、重启补齐共用同一口径，避免同一账号三处显示不同名。
+func shiftRowNickname(row shiftAccountRow) string {
+	if n := strings.TrimSpace(row.Nickname); n != "" {
+		return n
+	}
+	return strings.TrimSpace(row.ProfileRaw.Nickname)
 }
 
 func (b *shiftBorrower) shiftDir() string {

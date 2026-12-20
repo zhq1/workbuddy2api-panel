@@ -225,3 +225,183 @@ func TestAddNewAccountMarksDirty(t *testing.T) {
 		t.Error("普通账号 Add 不应置 dirty（保持既有语义）")
 	}
 }
+
+// SV-08：昵称/域名/realm 随 state.json 落盘，重启 load 后占位凭证还原展示名与域；
+// global 号必须按 global 域展开规则（退化 cn 会把跨域白名单当成没挂，误放行）。
+func TestShiftVirtualIdentityPersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "state.json")
+
+	p1 := New(fp)
+	na := &auth.Auth{UID: "g1", Nickname: "小明", Domain: "x.workbuddy.ai", ShiftBorrowVirtual: true}
+	_, _ = na.BackfillRealm()
+	p1.Add(na)
+	r, err := p1.UpsertRule(ModelRule{Name: "global白", Mode: RuleModeAllow, Models: []string{"global:hy4flash"}})
+	if err != nil {
+		t.Fatalf("UpsertRule: %v", err)
+	}
+	if _, err := p1.AssignRules("g1", []string{r.ID}); err != nil {
+		t.Fatalf("AssignRules: %v", err)
+	}
+	p1.Flush()
+
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatalf("读 state.json: %v", err)
+	}
+	for _, want := range []string{`"nickname": "小明"`, `"domain": "x.workbuddy.ai"`, `"realm": "global"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("state.json 未落盘 %s: %s", want, raw)
+		}
+	}
+
+	p2 := New(fp)
+	a := p2.AuthByUID("g1")
+	if a == nil {
+		t.Fatal("重启后槽位丢失")
+	}
+	if a.Nickname != "小明" {
+		t.Errorf("重启后昵称丢失: %q（面板会显示「未命名」）", a.Nickname)
+	}
+	if a.Domain != "x.workbuddy.ai" || a.Realm() != "global" {
+		t.Errorf("重启后域丢失: domain=%q realm=%q", a.Domain, a.Realm())
+	}
+	if p2.RuleBlocked("g1", "hy4flash") {
+		t.Error("global 白名单内的 hy4flash 应放行")
+	}
+	if !p2.RuleBlocked("g1", "glm-5.3") {
+		t.Error("global 白名单外的模型应拦住（realm 退化 cn 时规则会被当作没挂）")
+	}
+}
+
+// SV-09：旧 state 槽位只有 UID + 虚拟标记（无昵称/域）：RefreshVirtualIdentity 补齐
+// 昵称与域、域变化时按新 realm 重算规则展开、置 dirty 落盘；重复调用幂等不写盘。
+func TestRefreshVirtualIdentityBackfillsAndRecomputesRules(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "v1", ShiftBorrowVirtual: true}) // 旧 state 恢复：无昵称，realm 默认 cn
+	r, err := p.UpsertRule(ModelRule{Name: "cn-only", Mode: RuleModeAllow, Models: []string{"cn:hy4flash"}})
+	if err != nil {
+		t.Fatalf("UpsertRule: %v", err)
+	}
+	if _, err := p.AssignRules("v1", []string{r.ID}); err != nil {
+		t.Fatalf("AssignRules: %v", err)
+	}
+	if !p.RuleBlocked("v1", "glm-5.3") {
+		t.Fatal("cn 占位阶段：纯 cn 白名单应封住白名单外模型")
+	}
+
+	p.dirty.Store(false)
+	if !p.RefreshVirtualIdentity("v1", "小李", "x.workbuddy.ai") {
+		t.Fatal("补齐昵称与域应返回 true")
+	}
+	a := p.AuthByUID("v1")
+	if a.Nickname != "小李" || a.Domain != "x.workbuddy.ai" {
+		t.Fatalf("元数据未补齐: nickname=%q domain=%q", a.Nickname, a.Domain)
+	}
+	if a.Realm() != "global" {
+		t.Fatalf("域变化后 realm 应为 global，实际 %q", a.Realm())
+	}
+	if !p.dirty.Load() {
+		t.Error("补齐后未置 dirty，重启仍会显示未命名")
+	}
+	if p.RuleBlocked("v1", "glm-5.3") {
+		t.Error("realm 变为 global 后应重算：跨域白名单不得把号封死")
+	}
+
+	p.dirty.Store(false)
+	if p.RefreshVirtualIdentity("v1", "小李", "x.workbuddy.ai") {
+		t.Error("相同元数据重复调用应为幂等 false")
+	}
+	if p.dirty.Load() {
+		t.Error("幂等调用不应置 dirty")
+	}
+}
+
+// SV-10：非借用槽位（真实账号/带 auth 文件账号）与未知 uid 一律拒绝补齐。
+func TestRefreshVirtualIdentityRejectsNonVirtual(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "real", Nickname: "真号"})
+	if p.RefreshVirtualIdentity("real", "改名", "x.workbuddy.ai") {
+		t.Error("真实账号不应被借用元数据补齐")
+	}
+	if a := p.AuthByUID("real"); a.Nickname != "真号" || a.Domain != "" {
+		t.Errorf("真实账号元数据被改写: nickname=%q domain=%q", a.Nickname, a.Domain)
+	}
+	if p.RefreshVirtualIdentity("missing", "改名", "x.workbuddy.ai") {
+		t.Error("未知 uid 应返回 false")
+	}
+	p.Add(&auth.Auth{UID: "file", FilePath: "/tmp/x.json", Nickname: "文件号", ShiftBorrowVirtual: true})
+	if p.RefreshVirtualIdentity("file", "改名", "x.workbuddy.ai") {
+		t.Error("带本地 auth 文件的账号不应走槽位补齐")
+	}
+	if a := p.AuthByUID("file"); a.Nickname != "文件号" {
+		t.Errorf("带文件账号昵称被改写: %q", a.Nickname)
+	}
+}
+
+// SV-11：旧 state.json 完全没有昵称/域/realm 字段：加载不报错，默认空昵称 + cn；
+// 补齐后 Flush 落盘，再重启即保留昵称与 global 域（覆盖升级路径）。
+func TestLegacyStateWithoutIdentityLoadsAndUpgrades(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "state.json")
+	legacy := `{"accounts":{"v1":{"credits":0,"disabled":false,"shift_borrow_virtual":true}}}`
+	if err := os.WriteFile(fp, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("写旧 state: %v", err)
+	}
+
+	p := New(fp)
+	a := p.AuthByUID("v1")
+	if a == nil || a.Nickname != "" || a.Realm() != "cn" {
+		t.Fatalf("旧 state 加载口径异常: %+v", a)
+	}
+	if !p.RefreshVirtualIdentity("v1", "阿明", "x.workbuddy.ai") {
+		t.Fatal("旧 state 槽位补齐应返回 true")
+	}
+	p.Flush()
+
+	p2 := New(fp)
+	a2 := p2.AuthByUID("v1")
+	if a2 == nil || a2.Nickname != "阿明" || a2.Domain != "x.workbuddy.ai" || a2.Realm() != "global" {
+		t.Fatalf("补齐落盘后重启未保留: %+v", a2)
+	}
+}
+
+// SV-12：空昵称/空域不得清空既有值；只补昵称时不动域与 realm；Shift 侧换回 cn 域
+// 时 realm 跟随回落并重算规则。
+func TestRefreshVirtualIdentityEmptyFieldsAndRealmFollow(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "v1", Nickname: "旧名", Domain: "x.workbuddy.ai", ShiftBorrowVirtual: true})
+	if p.RefreshVirtualIdentity("v1", "", "") {
+		t.Error("空昵称+空域不应产生变更")
+	}
+	a := p.AuthByUID("v1")
+	if a.Nickname != "旧名" || a.Domain != "x.workbuddy.ai" || a.Realm() != "global" {
+		t.Fatalf("空值把旧元数据清了: %+v", a)
+	}
+	if !p.RefreshVirtualIdentity("v1", "新名", "") {
+		t.Fatal("仅补昵称应返回 true")
+	}
+	if a.Nickname != "新名" || a.Domain != "x.workbuddy.ai" || a.Realm() != "global" {
+		t.Fatalf("仅补昵称不应动域: nickname=%q domain=%q realm=%q", a.Nickname, a.Domain, a.Realm())
+	}
+
+	r, err := p.UpsertRule(ModelRule{Name: "cn-only", Mode: RuleModeAllow, Models: []string{"cn:hy4flash"}})
+	if err != nil {
+		t.Fatalf("UpsertRule: %v", err)
+	}
+	if _, err := p.AssignRules("v1", []string{r.ID}); err != nil {
+		t.Fatalf("AssignRules: %v", err)
+	}
+	if p.RuleBlocked("v1", "glm-5.3") {
+		t.Fatal("global 阶段纯 cn 白名单视作没挂，不应封号")
+	}
+	if !p.RefreshVirtualIdentity("v1", "新名", "www.codebuddy.cn") {
+		t.Fatal("域改回 cn 应返回 true")
+	}
+	if a.Realm() != "cn" {
+		t.Fatalf("换 cn 域后 realm 应为 cn，实际 %q", a.Realm())
+	}
+	if !p.RuleBlocked("v1", "glm-5.3") {
+		t.Error("realm 回落 cn 后纯 cn 白名单应生效")
+	}
+}

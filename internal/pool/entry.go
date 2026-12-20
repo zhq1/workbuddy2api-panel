@@ -732,6 +732,12 @@ type stateAccount struct {
 	HoldReason       string    `json:"hold_reason,omitempty"`
 	Group            string    `json:"group,omitempty"`
 	Remark           string    `json:"remark,omitempty"`
+	// Nickname/Domain/Realm 展示名与账号域快照。借用槽位没有本地 auth 文件，重启后
+	// 只能从 state 还原占位凭证；不持久化这组字段，重启后前端口径全变「未命名」，
+	// global 号也会被当成 cn 展开模型规则（跨域白名单误封）。普通账号由 auth 文件覆盖。
+	Nickname string `json:"nickname,omitempty"`
+	Domain   string `json:"domain,omitempty"`
+	Realm    string `json:"realm,omitempty"`
 	// ShiftBorrowVirtual 该号是 Shift 借用槽位（无本地 auth 文件、由借用清单管理）。
 	// 必须持久化：否则重启后启动 SyncToDir/热重载会把它当已删除的普通账号剔除，
 	// 借用扫描器再重建出空条目，账号挂的模型规则/分组/暂停全部丢失。
