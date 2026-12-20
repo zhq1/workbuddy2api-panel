@@ -80,6 +80,9 @@ type Config struct {
 	// nil 时配置页返回 501。
 	ConfigPath string
 	LoadConfig func() (any, error)
+	// LoadDefaults 返回「预设默认值」的完整配置 map（由 main 用 Default()+normalize
+	// 生成），供配置页「恢复默认值」按钮回填。nil 时接口返回 501，前端保留现状。
+	LoadDefaults func() map[string]any
 	// SaveConfig 校验并落盘配置，返回需要重启才能生效的字段列表；随后由 main 注入的
 	// ApplyConfig 闭包完成热生效（池参数/排程/密钥/脱敏）。error 时配置不写盘。
 	SaveConfig func(raw []byte) (restartRequired []string, err error)
@@ -424,6 +427,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
+	// 预设默认值（只读）：「恢复默认值」按钮据此回填表单，不直接写盘。
+	p.mux.HandleFunc("GET /panel/api/config/defaults", p.getConfigDefaults)
 	// Shift 凭据借用运行快照（只读）：借用/冻结/回退数量与最近扫描时间。
 	p.mux.HandleFunc("GET /panel/api/shift_borrow", p.shiftBorrowStatus)
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
@@ -509,20 +514,23 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		sticky = p.cfg.StickyCount()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":                p.cfg.Version,
-		"poll_interval_sec":      p.cfg.PollIntervalSec,
-		"update":                 p.updateSnapshot(),
-		"uptime_sec":             int(time.Since(p.started).Seconds()),
-		"auth_required":          p.apiKey() != "",
-		"redis_mode":             p.cfg.RedisMode,
-		"sticky_sessions":        sticky,
-		"total":                  total,
-		"healthy":                healthy,
-		"cooling":                cooling,
-		"disabled":               disabled,
-		"paused":                 paused,
-		"official_held":          officialHeld,
-		"desktop_held":           desktopHeld,
+		"version":           p.cfg.Version,
+		"poll_interval_sec": p.cfg.PollIntervalSec,
+		"update":            p.updateSnapshot(),
+		"uptime_sec":        int(time.Since(p.started).Seconds()),
+		"auth_required":     p.apiKey() != "",
+		"redis_mode":        p.cfg.RedisMode,
+		"sticky_sessions":   sticky,
+		"total":             total,
+		"healthy":           healthy,
+		"cooling":           cooling,
+		"disabled":          disabled,
+		"paused":            paused,
+		"official_held":     officialHeld,
+		"desktop_held":      desktopHeld,
+		// Shift 借用策略的冻结/借用账号数：账户池行内徽标与顶部占用徽标据此实时展示。
+		"shift_held":             len(p.cfg.Pool.ShiftHeldUIDs()),
+		"shift_borrowed":         len(p.cfg.Pool.ShiftBorrowedUIDs()),
 		"held_total":             allHeld,
 		"official_hold_enabled":  p.cfg.OfficialHoldEnabled,
 		"desktop_detect_enabled": p.cfg.DesktopDetectEnabled,

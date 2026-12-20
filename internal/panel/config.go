@@ -32,6 +32,21 @@ func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// getConfigDefaults 返回当前版本的「预设默认值」完整配置 map（只读）。
+// 前端「恢复默认值」按钮拿它回填表单：只改表单、不写盘，操作员点保存才落盘，
+// 保留 api_key/listen/auth_dir/state_file 等外围字段（见前端 collectConfig 白名单）。
+func (p *Panel) getConfigDefaults(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.LoadDefaults == nil {
+		writeErr(w, http.StatusNotImplemented, "config defaults not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"config":  p.cfg.LoadDefaults(),
+		"managed": configManagedFields(p.cfg.LoadDefaults()),
+	})
+}
+
 // saveConfig 保存配置：body 直接是配置 JSON（前端按 schema 组装完整对象）。
 // SaveConfig 闭包内部完成校验+落盘+热应用；校验失败返回 400 且不写盘。
 func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {

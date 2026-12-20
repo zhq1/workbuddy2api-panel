@@ -1030,6 +1030,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		HoldReason:           e.holdReason,
 		DesktopHeld:          e.desktopHeld,
 		ShiftHeld:            e.shiftHeld,
+		ShiftBorrowed:        e.shiftBorrowed,
 		Group:                e.group,
 		Remark:               e.remark,
 		SuccessCount:         e.successCount,

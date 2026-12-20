@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
@@ -292,4 +295,135 @@ func mustReadAuth(t *testing.T, a *auth.Auth) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// 覆盖矩阵 SB-EXP-01：令牌已过期（含提前量）→ 不借用、回退自有 AT，过期计数 +1。
+// 用例编号 SB-EXP-01 | 场景 AT expiresAt 在过去 | 输入 expiresAt=now-1h(ms) |
+// 预期 借用清空+回退+expired=1 | 实际 见下方断言 | 覆盖目标 过期凭据零读取/零注入
+func TestShiftBorrowExpiredTokenFallback(t *testing.T) {
+	b, p, a, dir := newBorrowTestRig(t)
+	expired := time.Now().Add(-time.Hour).UnixMilli()
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"),
+		[]byte(`[{"uid":"u1","access_token":"shift-expired","expiresAt":`+strconv.FormatInt(expired, 10)+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if b.IsBorrowed("u1") || p.ShiftBorrowed("u1") || p.ShiftHeld("u1") {
+		t.Fatal("expired AT must not be borrowed or held")
+	}
+	if got := a.AccessTokenValue(); got != "own-at" {
+		t.Fatalf("expired AT fallback = %q", got)
+	}
+	if got := b.Stats()["expired"]; got != 1 {
+		t.Fatalf("expired stat = %v", got)
+	}
+}
+
+// 覆盖矩阵 SB-EXP-02：令牌还有效但未到提前量窗口内 → 正常借用。
+func TestShiftBorrowValidTokenStillBorrowed(t *testing.T) {
+	b, _, _, dir := newBorrowTestRig(t)
+	future := time.Now().Add(24 * time.Hour).UnixMilli()
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"),
+		[]byte(`[{"uid":"u1","access_token":"shift-ok","expiresAt":`+strconv.FormatInt(future, 10)+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !b.IsBorrowed("u1") {
+		t.Fatal("valid AT should be borrowed")
+	}
+}
+
+// 覆盖矩阵 SB-IO-01：文件 mtime/size 未变时重复扫描不读盘（FilesRead=0），
+// 变更后再扫能跟上新 AT；stat 指纹对缺失文件也生效。
+func TestShiftBorrowStatCacheSkipsDiskReads(t *testing.T) {
+	b, _, a, dir := newBorrowTestRig(t)
+	acc := filepath.Join(dir, "accounts.json")
+	if err := os.WriteFile(acc, []byte(`[{"uid":"u1","access_token":"at-1"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if got := b.Stats()["files_read"]; got != 3 {
+		t.Fatalf("first scan should read 3 files (accounts+owner+links), got %v", got)
+	}
+	b.scanOnce()
+	if got := b.Stats()["files_read"]; got != 0 {
+		t.Fatalf("unchanged files should skip reads, got %v", got)
+	}
+	if got := a.AccessTokenValue(); got != "at-1" {
+		t.Fatalf("cached AT = %q", got)
+	}
+	// 用 os.Chtimes 制造 mtime 变化，不依赖文件系统纳秒精度。
+	old, _ := os.Stat(acc)
+	when := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(acc, when, when)
+	if got := statShiftFile(acc); got.modTime == statShiftFileFromInfo(old).modTime {
+		t.Fatal("test setup: mtime should change")
+	}
+	b.scanOnce()
+	if got := b.Stats()["files_read"]; got != 1 {
+		t.Fatalf("changed mtime should re-read accounts only: %v", got)
+	}
+	if err := os.WriteFile(acc, []byte(`[{"uid":"u1","access_token":"at-2"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if got := a.AccessTokenValue(); got != "at-2" {
+		t.Fatalf("AT did not follow file change: %q", got)
+	}
+}
+
+func statShiftFileFromInfo(st os.FileInfo) shiftFileSig {
+	return shiftFileSig{exist: true, modTime: st.ModTime().UnixNano(), size: st.Size()}
+}
+
+// 覆盖矩阵 SB-INHERIT-01：ShiftHeld 被 Held/CanTouch 继承，与 official/desktop 冻结同效果。
+func TestShiftBorrowFreezeInheritsHeldSemantics(t *testing.T) {
+	_, p, _, _ := newBorrowTestRig(t)
+	p.SetShiftHeld("u1", true)
+	if !p.Held("u1") || p.CanTouch("u1") {
+		t.Fatal("shift hold must inherit Held/CanTouch freeze")
+	}
+}
+
+// 覆盖矩阵 SB-EXP-03：expiresAt 为零值（旧数据）按未知处理，仍借用（零回归）。
+func TestShiftBorrowUnknownExpiryStillBorrows(t *testing.T) {
+	b, _, _, dir := newBorrowTestRig(t)
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"),
+		[]byte(`[{"uid":"u1","access_token":"at-unknown","expiresAt":0}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !b.IsBorrowed("u1") {
+		t.Fatal("unknown expiry must not block borrow")
+	}
+}
+
+// 覆盖矩阵 SB-EXP-04：到期fast-path 用缓存判过期，零磁盘读也能清掉借用。
+func TestShiftBorrowExpireCachedWithoutDiskRead(t *testing.T) {
+	b, p, a, dir := newBorrowTestRig(t)
+	acc := filepath.Join(dir, "accounts.json")
+	future := time.Now().Add(10 * time.Second).UnixMilli() // 在提前量窗口内 → 直接判过期
+	if err := os.WriteFile(acc, []byte(`[{"uid":"u1","access_token":"soon-expired","expiresAt":`+strconv.FormatInt(future, 10)+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce() // 过期窗口内，首轮就不借用
+	if b.IsBorrowed("u1") {
+		t.Fatal("token inside skew window must not be borrowed")
+	}
+	// 改成长期有效并扫描 → 建立借用；随后把缓存里的到期时间手工改回去，模拟无需读盘的到期。
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	if err := os.WriteFile(acc, []byte(`[{"uid":"u1","access_token":"valid","expiresAt":`+strconv.FormatInt(far, 10)+`}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !b.IsBorrowed("u1") || a.AccessTokenValue() != "valid" {
+		t.Fatal("setup: should be borrowed")
+	}
+	b.cacheMu.Lock()
+	b.accRows["u1"] = shiftAccountRow{UID: "u1", AccessToken: "valid", ExpiresAt: json.Number(strconv.FormatInt(future, 10))}
+	b.cacheMu.Unlock()
+	b.expireCached(time.Now())
+	if b.IsBorrowed("u1") || p.ShiftBorrowed("u1") || a.AccessTokenValue() != "own-at" {
+		t.Fatal("expireCached must clear borrow without disk read")
+	}
 }
