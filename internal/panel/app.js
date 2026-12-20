@@ -3098,8 +3098,10 @@ async function refreshShiftBorrowStatus() {
       return;
     }
     const parts = [
+      '找到 ' + (d.accounts_found || 0) + ' 个',
       '借用 ' + (d.borrowed || 0) + ' 个',
       '冻结 ' + (d.frozen || 0) + ' 个',
+      '已吊销 ' + (d.revoked || 0) + ' 个',
       '过期跳过 ' + (d.expired || 0) + ' 个',
       '回退 ' + (d.fallback || 0) + ' 个',
       '本轮读盘 ' + (d.files_read || 0) + ' 次',
@@ -3129,6 +3131,7 @@ async function rescanShiftBorrow() {
   try {
     await api('shift_borrow/scan', { method: 'POST' });
     await refreshShiftBorrowStatus();
+    await refreshShiftAccountsLive();
     toast('已重新扫描本地 Shift 凭据', 'ok');
   } catch (e) {
     toast('扫描失败：' + (e.message || '后端不支持，请升级服务'), 'err');
@@ -3637,6 +3640,37 @@ async function loadShiftAccounts() {
   }
 }
 
+// 弹窗打开且停在「Shift 扫描」页签时的静默刷新：每轮账户池轮询顺带更新表格，
+// 保留用户已勾选（未被吊销的）uid——不再等关弹窗重开或手动点刷新才看到吊销/恢复。
+async function refreshShiftAccountsLive() {
+  const veil = $('addVeil');
+  const tab = $('addTabShift');
+  if (!veil || !veil.classList.contains('on') || !tab || tab.hidden) return;
+  const body = $('shiftAccountsBody');
+  if (!body) return;
+  try {
+    const d = await api('shift_borrow/accounts');
+    const list = ((d && d.accounts) || []).filter(a => a && a.uid);
+    for (const a of list) {
+      const s = accountOf(a.uid);
+      if (s && (a.credits == null || a.credits === 0)) {
+        a.credits = s.credits;
+        a.credits_total = s.credits_total;
+      }
+    }
+    const usable = new Set(list
+      .filter(a => a.shift_state !== 'revoked' && a.token_status !== 'revoked')
+      .map(a => a.uid));
+    for (const uid of Array.from(shiftSelected)) if (!usable.has(uid)) shiftSelected.delete(uid);
+    shiftAccounts = list;
+    renderShiftAccounts();
+    const note = $('shiftAccountsNote');
+    if (note) note.textContent = '扫描到 ' + shiftAccounts.length + ' 个账号 · 已勾选 ' + shiftSelected.size + ' 个';
+    const err = $('shiftAccountsErr');
+    if (err) err.hidden = true;
+  } catch (e) { /* 静默：保留当前表格，下一轮轮询再试 */ }
+}
+
 function shiftTokenText(s) {
   if (s === 'revoked') return '<span class="tag bad">已吊销 · 需重新登录</span>';
   if (s === 'expired') return '<span style="color:var(--warn)">已过期</span>';
@@ -3765,6 +3799,7 @@ function refreshVisible() {
   if (view === 'accounts') {
     loadOverview(true);
     if (typeof refreshShiftBorrowStatus === 'function') refreshShiftBorrowStatus();
+    if (typeof refreshShiftAccountsLive === 'function') refreshShiftAccountsLive();
   }
   else if (view === 'logs') { loadOverview(true); loadLogs(); }
   else if (view === 'proxies') loadProxies(true);

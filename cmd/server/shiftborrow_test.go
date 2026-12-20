@@ -777,3 +777,140 @@ func TestShiftBorrowFailedATQuarantineUntilNewAT(t *testing.T) {
 		t.Fatalf("failed AT marker not cleared: %q", p.ShiftFailedAT("u1"))
 	}
 }
+
+// 覆盖矩阵 SB-LOG-01：Shift 自身 error.log 的 401（当前 AT 被鉴权拒绝）视同吊销——
+// 不借用、冻结、列表/添加均判吊销；Shift 续期（refreshedAt 更新）后自动恢复。
+// 编号 SB-LOG-01 | 场景 error.log 401 证据判定/恢复 | 输入 accounts refreshedAt + error.log |
+// 预期 401 晚于 refreshedAt→revoked 不借用且加池被拒；refreshedAt 更新→恢复借用 | 实际 scanOnce/Accounts/AddVirtualAccounts 断言 | 覆盖目标 面板与 Shift 异常状态同步
+func TestShiftBorrowErrorLog401MarksRevokedUntilRenewed(t *testing.T) {
+	b, p, a, dir := newBorrowTestRig(t)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	acc := filepath.Join(dir, "accounts.json")
+	writeAcc := func(at string, refreshedAt int64) {
+		t.Helper()
+		raw := `[{"uid":"u1","id":"aid-1","nickname":"唐","access_token":"` + at + `","expiresAt":` +
+			strconv.FormatInt(far, 10) + `,"refreshedAt":` + strconv.FormatInt(refreshedAt, 10) + `}]`
+		if err := os.WriteFile(acc, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAcc("shift-at-old", 1000)
+	errLog := filepath.Join(dir, "error.log")
+	line := `{"appVersion":"0.10.8","detail":"account=1 source=credits hop=summary http_status=401 response_code=401","kind":"backend","message":"上游接口返回鉴权拒绝","ts":2000}` + "\n"
+	if err := os.WriteFile(errLog, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if b.IsBorrowed("u1") || a.BorrowedAccessTokenValue() != "" {
+		t.Fatalf("401-invalid AT must not be borrowed: borrowed=%v at=%q", b.IsBorrowed("u1"), a.BorrowedAccessTokenValue())
+	}
+	if p.ShiftStateOf("u1") != pool.ShiftStateRevoked || !p.Held("u1") || p.CanTouch("u1") || p.Pick() != nil {
+		t.Fatalf("401-invalid account must freeze: state=%q held=%v touch=%v pick=%v", p.ShiftStateOf("u1"), p.Held("u1"), p.CanTouch("u1"), p.Pick())
+	}
+	if b.Stats()["revoked"] != 1 {
+		t.Fatalf("revoked stat = %+v", b.Stats())
+	}
+	rows := b.Accounts()
+	if len(rows) != 1 || rows[0]["shift_state"] != pool.ShiftStateRevoked || rows[0]["token_status"] != "revoked" {
+		t.Fatalf("scan view should show revoked: %+v", rows)
+	}
+	if res := b.AddVirtualAccounts([]string{"u1"}); res["ok"] != false || !strings.Contains(fmt.Sprint(res["error"]), "吊销") {
+		t.Fatalf("adding log-revoked account must be rejected: %+v", res)
+	}
+	// Shift 续期/重登后 refreshedAt 晚于旧 401：旧证据失效，恢复借用新 AT。
+	writeAcc("shift-at-new", 3000)
+	b.scanOnce()
+	if !b.IsBorrowed("u1") || a.AccessTokenValue() != "shift-at-new" || p.ShiftStateOf("u1") != pool.ShiftStateNormal {
+		t.Fatalf("renewed AT should recover: borrowed=%v at=%q state=%q", b.IsBorrowed("u1"), a.AccessTokenValue(), p.ShiftStateOf("u1"))
+	}
+}
+
+// 覆盖矩阵 SB-LOG-02：gateway-rejections（按 accountId）与 refresh-audit revoked
+// 同样作为吊销证据，仅当时间晚于 refreshedAt；旧证据不得误伤正常借用。
+// 编号 SB-LOG-02 | 场景 旧证据过滤 + 双来源证据 | 输入 gateway-rejections / refresh-audit |
+// 预期 900≤1000 不吊销→2000 吊销→续期 3000 恢复→audit 4000 再吊销 | 实际 scanOnce/stat 变更断言 | 覆盖目标 证据时效与来源完整
+func TestShiftBorrowGatewayRejectAndAuditRevoked(t *testing.T) {
+	b, p, a, dir := newBorrowTestRig(t)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	acc := filepath.Join(dir, "accounts.json")
+	writeAcc := func(at string, refreshedAt int64) {
+		t.Helper()
+		raw := `[{"uid":"u1","id":"aid-1","access_token":"` + at + `","expiresAt":` +
+			strconv.FormatInt(far, 10) + `,"refreshedAt":` + strconv.FormatInt(refreshedAt, 10) + `}]`
+		if err := os.WriteFile(acc, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAcc("shift-at-1", 1000)
+	gw := filepath.Join(dir, "gateway-rejections.json")
+	// 旧于 refreshedAt 的拒绝证据：忽略，正常借用。
+	if err := os.WriteFile(gw, []byte(`{"aid-1":900}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !b.IsBorrowed("u1") || p.ShiftStateOf("u1") != pool.ShiftStateNormal {
+		t.Fatalf("stale gateway rejection must be ignored: borrowed=%v state=%q", b.IsBorrowed("u1"), p.ShiftStateOf("u1"))
+	}
+	// 新于 refreshedAt：吊销。
+	if err := os.WriteFile(gw, []byte(`{"aid-1":2000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !b.filesChanged() {
+		t.Fatal("gateway-rejections change must trigger rescan")
+	}
+	b.scanOnce()
+	if b.IsBorrowed("u1") || p.ShiftStateOf("u1") != pool.ShiftStateRevoked {
+		t.Fatalf("fresh gateway rejection must revoke: borrowed=%v state=%q", b.IsBorrowed("u1"), p.ShiftStateOf("u1"))
+	}
+	if b.filesChanged() {
+		t.Fatal("filesChanged must be false after scan consumed new stat")
+	}
+	// Shift 续期：refreshedAt=3000 覆盖两条旧证据 → 恢复。
+	writeAcc("shift-at-2", 3000)
+	b.scanOnce()
+	if !b.IsBorrowed("u1") || a.AccessTokenValue() != "shift-at-2" || p.ShiftStateOf("u1") != pool.ShiftStateNormal {
+		t.Fatalf("renewal should recover from gateway evidence: borrowed=%v at=%q state=%q", b.IsBorrowed("u1"), a.AccessTokenValue(), p.ShiftStateOf("u1"))
+	}
+	// refresh-audit revoked（account=1 序号对应 u1）晚于 refreshedAt：吊销。
+	aud := filepath.Join(dir, "refresh-audit.jsonl")
+	if err := os.WriteFile(aud, []byte(`{"ts":4000,"account":1,"trigger":"travel","outcome":"revoked","httpStatus":401}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !b.filesChanged() {
+		t.Fatal("refresh-audit change must trigger rescan")
+	}
+	b.scanOnce()
+	if b.IsBorrowed("u1") || p.ShiftStateOf("u1") != pool.ShiftStateRevoked {
+		t.Fatalf("audit revoked must revoke: borrowed=%v state=%q", b.IsBorrowed("u1"), p.ShiftStateOf("u1"))
+	}
+	// error.log 变化同样触发 5 秒级探测（无文件时为 false，创建后为 true）。
+	if err := os.WriteFile(filepath.Join(dir, "error.log"), []byte(`{"ts":5000,"detail":"account=1 http_status=401"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !b.filesChanged() {
+		t.Fatal("error.log change must trigger rescan")
+	}
+}
+
+// 覆盖矩阵 SB-LOG-03：证据文件缺失/损坏/无关行时零误伤且不 panic；损坏行被忽略。
+// 编号 SB-LOG-03 | 场景 证据缺失与坏行 | 输入 空目录 / 坏 gateway JSON / 坏行 JSONL |
+// 预期 正常借用、无吊销 | 实际 scanOnce 断言 | 覆盖目标 降级零回归
+func TestShiftBorrowEvidenceMissingOrBroken(t *testing.T) {
+	b, _, a, dir := newBorrowTestRig(t)
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(`[{"uid":"u1","id":"aid-1","access_token":"at-ok","refreshedAt":1000}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gateway-rejections.json"), []byte(`{broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "error.log"), []byte("not-json\n{\"ts\":2000,\"detail\":\"account=1 http_status=500\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "refresh-audit.jsonl"), []byte("{\"ts\":2000,\"account\":1,\"outcome\":\"refreshed\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if !b.IsBorrowed("u1") || a.AccessTokenValue() != "at-ok" {
+		t.Fatalf("broken/missing evidence must not block borrow: borrowed=%v at=%q", b.IsBorrowed("u1"), a.AccessTokenValue())
+	}
+}
