@@ -8,7 +8,10 @@
 //   - 只读扫描 Shift 本地账号库（accounts.json），按 uid 把 AT 注入池内同名账号的
 //     Auth.borrowedAT（纯内存），出站请求头自动使用它；
 //   - 借用号的 refresh 由 Guard 一律拒绝，零 RT 请求，也不判死/不罚号；
-//   - Shift 归属记录显示该 uid 归官方客户端时冻结该号（与其他冻结来源同效果）；
+//   - Shift 归属记录里只有「当前唯一活跃的官方客户端账号」（owner=official_client 且非
+//     handoff_snapshot，多候选取 updatedAt 最新）才冻结（与其他冻结来源同效果）；
+//   - Shift 标记 needs_relogin / owner=revoked 的吊销号不注入失效 AT，冻结并展示
+//     「已吊销 · 需重新登录」，重登后下一轮自动恢复；
 //   - Shift 里找不到该 uid、或该 uid 的 AT 已过期时清除借用态，回退面板自有凭据；
 //   - 从不写 Shift 目录、从不把借来的 AT 写进 auths/。
 //
@@ -57,6 +60,7 @@ type shiftBorrowStats struct {
 	Frozen        int       `json:"frozen"`
 	Fallback      int       `json:"fallback"`
 	Expired       int       `json:"expired"`
+	Revoked       int       `json:"revoked"`
 	FilesRead     int       `json:"files_read"`
 	LastScan      time.Time `json:"last_scan"`
 	LastError     string    `json:"last_error,omitempty"`
@@ -91,7 +95,7 @@ type shiftBorrower struct {
 	accErr  error
 	ownSig  shiftFileSig
 	lnkSig  shiftFileSig
-	owners  map[string]string
+	owners  map[string]shiftOwnerRecord
 }
 
 // shiftAccountRow accounts.json 中本策略真正关心的字段；其余字段一概忽略，
@@ -106,6 +110,9 @@ type shiftAccountRow struct {
 	Domain      string      `json:"domain"`   // 用于 BackfillRealm 判定域
 	AccessToken string      `json:"access_token"`
 	ExpiresAt   json.Number `json:"expiresAt"`
+	// NeedsRelogin 是 Shift 自己判定的「已吊销 / 需重新登录」，与归属记录互补。
+	NeedsRelogin bool  `json:"needs_relogin"`
+	LastUsedAt   int64 `json:"lastUsedAt"`
 	// profile_raw 只取昵称兜底与手机号展示；不读头像/微信 ID 等无关字段。
 	ProfileRaw struct {
 		Nickname string `json:"nickname"`
@@ -190,9 +197,7 @@ func (b *shiftBorrower) filesChanged() bool {
 	if statShiftFile(b.accountsPath()) != b.accSig {
 		return true
 	}
-	if !b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
-		return false
-	}
+	// 归属文件始终纳管：即使冻结开关关闭，也要及时发现 revoked 状态变化。
 	return statShiftFile(b.ownerPath()) != b.ownSig || statShiftFile(b.linksPath()) != b.lnkSig
 }
 
@@ -237,6 +242,7 @@ func (b *shiftBorrower) Stats() map[string]any {
 		"frozen":         s.Frozen,
 		"fallback":       s.Fallback,
 		"expired":        s.Expired,
+		"revoked":        s.Revoked,
 		"files_read":     s.FilesRead,
 		"last_scan":      s.LastScan,
 		"last_error":     s.LastError,
@@ -253,6 +259,7 @@ type shiftAccountView struct {
 	Variant      string `json:"variant"`
 	Domain       string `json:"domain"`
 	Owner        string `json:"owner,omitempty"`
+	ShiftState   string `json:"shift_state"`
 	TokenStatus  string `json:"token_status"`
 	InPool       bool   `json:"in_pool"`
 	Selected     bool   `json:"selected"`
@@ -274,10 +281,11 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 	if err != nil {
 		log.Printf("Shift 借用：扫描账号清单失败：%v", err)
 	}
-	owners := map[string]string{}
-	if b.cfg != nil && b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
+	owners := map[string]shiftOwnerRecord{}
+	if b.cfg != nil {
 		owners, _ = b.readOwners()
 	}
+	officialUID := activeOfficialUID(owners, rows)
 	want := b.loadManifest()
 	now := time.Now()
 	out := make([]map[string]any, 0, len(rows))
@@ -287,11 +295,21 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 			nickname = strings.TrimSpace(row.ProfileRaw.Nickname)
 		}
 		status, inPool := b.pool.Status(row.UID)
+		rec := owners[row.UID]
+		revoked := row.NeedsRelogin || rec.isRevoked()
 		tokenStatus := "ready"
-		if strings.TrimSpace(row.AccessToken) == "" {
+		if revoked {
+			tokenStatus = "revoked"
+		} else if strings.TrimSpace(row.AccessToken) == "" {
 			tokenStatus = "missing"
 		} else if row.tokenExpired(now) {
 			tokenStatus = "expired"
+		}
+		shiftState := pool.ShiftStateNormal
+		if revoked {
+			shiftState = pool.ShiftStateRevoked
+		} else if row.UID == officialUID {
+			shiftState = pool.ShiftStateOfficial
 		}
 		v := shiftAccountView{
 			UID:          row.UID,
@@ -300,7 +318,8 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 			Phone:        row.ProfileRaw.Phone,
 			Variant:      row.Variant,
 			Domain:       row.Domain,
-			Owner:        owners[row.UID],
+			Owner:        rec.Owner,
+			ShiftState:   shiftState,
 			TokenStatus:  tokenStatus,
 			InPool:       inPool,
 			Selected:     want[row.UID],
@@ -322,7 +341,8 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 		out = append(out, map[string]any{
 			"uid": v.UID, "id": v.ID, "nickname": v.Nickname, "phone": v.Phone,
 			"variant": v.Variant, "domain": v.Domain, "owner": v.Owner,
-			"token_status": v.TokenStatus, "in_pool": v.InPool, "selected": v.Selected,
+			"shift_state": v.ShiftState, "token_status": v.TokenStatus,
+			"in_pool": v.InPool, "selected": v.Selected,
 			"virtual": v.Virtual, "borrowed": v.Borrowed,
 			"credits": credits, "credits_total": creditsTotal,
 			"disabled": v.Disabled, "paused": v.Paused,
@@ -347,10 +367,12 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "error": "读取 Shift 账号库失败：" + err.Error()}
 	}
+	owners, _ := b.readOwners()
 	// 清单以本次勾选为准：取消勾选 = 从池移除借用槽位（不动真实凭证账号）。
 	want := map[string]bool{}
 	added, already := 0, 0
 	unknown := []string{}
+	revokedUIDs := []string{}
 	for _, raw := range uids {
 		uid := strings.TrimSpace(raw)
 		if uid == "" {
@@ -359,6 +381,10 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 		row, ok := rows[uid]
 		if !ok {
 			unknown = append(unknown, uid)
+			continue
+		}
+		if row.NeedsRelogin || owners[uid].isRevoked() {
+			revokedUIDs = append(revokedUIDs, uid)
 			continue
 		}
 		want[uid] = true
@@ -377,9 +403,12 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 			already++
 		}
 	}
-	if len(unknown) > 0 {
+	if len(unknown) > 0 || len(revokedUIDs) > 0 {
 		// 全部无效才算失败；部分有效仍然写入有效部分，并明确告知跳过了谁。
 		if added == 0 && already == 0 {
+			if len(revokedUIDs) > 0 && len(unknown) == 0 {
+				return map[string]any{"ok": false, "error": "这些账号在 Shift 中已吊销/需重新登录，请先重登：" + strings.Join(revokedUIDs, ", ")}
+			}
 			return map[string]any{"ok": false, "error": "Shift 账号库中找不到这些 uid：" + strings.Join(unknown, ", ")}
 		}
 	}
@@ -387,10 +416,14 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 		return map[string]any{"ok": false, "error": "保存借用槽位清单失败：" + err.Error()}
 	}
 	b.scanOnce() // 立即借用，用户点完就能在池里看到状态
-	return map[string]any{
+	res := map[string]any{
 		"ok": true, "added": added, "already": already, "unknown": unknown,
 		"total": len(want),
 	}
+	if len(revokedUIDs) > 0 {
+		res["revoked"] = revokedUIDs
+	}
+	return res
 }
 
 // manifestPath 借用槽位清单与 state.json 同目录，随数据目录一起持久化。
@@ -547,7 +580,7 @@ func (b *shiftBorrower) readAccounts() (map[string]shiftAccountRow, error, bool)
 }
 
 // readOwners 读归属 + 映射：两份文件指纹都没变时复用缓存。
-func (b *shiftBorrower) readOwners() (map[string]string, bool) {
+func (b *shiftBorrower) readOwners() (map[string]shiftOwnerRecord, bool) {
 	ownerPath, linksPath := b.ownerPath(), b.linksPath()
 	osig, lsig := statShiftFile(ownerPath), statShiftFile(linksPath)
 	b.cacheMu.Lock()
@@ -560,7 +593,7 @@ func (b *shiftBorrower) readOwners() (map[string]string, bool) {
 	return b.owners, true
 }
 
-// scanOnce 一轮全量评估：对齐借用/冻结/回退/过期。
+// scanOnce 一轮全量评估：对齐借用/冻结/回退/过期/吊销。
 // 任何文件缺失或格式异常都只记 LastError 并降级为该号回退自有凭据，不 panic、
 // 不碰池内其他账号。
 func (b *shiftBorrower) scanOnce() {
@@ -568,11 +601,15 @@ func (b *shiftBorrower) scanOnce() {
 	// 清单驱动的借用槽位先对齐：重启/热重载/取消勾选后都能自愈，不依赖 auth 文件。
 	// 复用本轮已读到的 rows，避免额外一次读盘污染 files_read 指标。
 	b.ensureVirtualAccounts(accounts)
-	owners := map[string]string{}
+	owners := map[string]shiftOwnerRecord{}
 	readOwn := false
-	if err == nil && b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
+	if err == nil {
+		// 归属文件始终读取：冻结开关关闭时也要识别 revoked 并阻止借用坏令牌。
 		owners, readOwn = b.readOwners()
 	}
+	// 官方客户端同一时刻只应有一个账号在用：按归属记录里的最新 switch 判定唯一
+	// 活跃号；handoff_snapshot 是切号时留下的快照，绝不算官方占用。
+	officialUID := activeOfficialUID(owners, accounts)
 
 	now := time.Now()
 	s := shiftBorrowStats{
@@ -595,6 +632,15 @@ func (b *shiftBorrower) scanOnce() {
 			s.Fallback++
 			continue
 		}
+		rec := owners[st.UID]
+		// Shift 已吊销 / 需重新登录：不注入已失效的 AT，不参与选号与全部上游任务；
+		// 面板标「已吊销 · 需重新登录」，等 Shift 重新登录后下一轮自动恢复。
+		if row.NeedsRelogin || rec.isRevoked() {
+			b.clearBorrow(st.UID)
+			b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked)
+			s.Revoked++
+			continue
+		}
 		// 令牌已过期：绝不注入。回退面板自有凭据，等 Shift 续期后下一轮跟上。
 		if row.tokenExpired(now) {
 			b.clearBorrow(st.UID)
@@ -611,14 +657,20 @@ func (b *shiftBorrower) scanOnce() {
 		// 借用态随 AT 同步透出到 Status，面板账号行实时可见。
 		b.pool.SetShiftBorrowed(st.UID, true)
 		s.Borrowed++
-		freeze := b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner && isOfficialOwner(owners[st.UID])
+		// 只有当前唯一活跃的官方客户端账号才冻结；历史交接快照归普通借用。
+		freeze := b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner && st.UID == officialUID
+		state := pool.ShiftStateNormal
+		if freeze {
+			state = pool.ShiftStateOfficial
+		}
 		if b.pool.SetShiftHeld(st.UID, freeze) {
 			if freeze {
-				log.Printf("Shift 借用 %s：归属官方客户端，已冻结该号全部上游操作", st.UID)
+				log.Printf("Shift 借用 %s：官方客户端正在使用，已冻结该号全部上游操作", st.UID)
 			} else {
 				log.Printf("Shift 借用 %s：官方占用解除，已解冻", st.UID)
 			}
 		}
+		b.pool.SetShiftState(st.UID, state)
 		if freeze {
 			s.Frozen++
 		}
@@ -640,10 +692,11 @@ func (b *shiftBorrower) clearBorrow(uid string) {
 	a := b.pool.AuthByUID(uid)
 	if a != nil && a.BorrowedAccessTokenValue() != "" {
 		a.ClearBorrowedAccessToken()
-		log.Printf("Shift 借用 %s：账号库无有效令牌（缺失/过期），已回退面板自有凭据", uid)
+		log.Printf("Shift 借用 %s：账号库无有效令牌（缺失/过期/吊销），已回退面板自有凭据", uid)
 	}
 	b.pool.SetShiftBorrowed(uid, false)
 	b.pool.SetShiftHeld(uid, false)
+	b.pool.SetShiftState(uid, "")
 }
 
 // loadShiftAccounts 只读 accounts.json；兼容顶层数组与 {"accounts":[...]} / {"items":[...]}。
@@ -685,18 +738,71 @@ func loadShiftAccounts(path string) (map[string]shiftAccountRow, error) {
 	return out, nil
 }
 
-// loadShiftOfficialOwners 返回 uid → owner。Shift 的 credential-owner.json 以
+// shiftOwnerRecord 是 Shift credential-owner.json 中一条归属记录（只读元数据）。
+// reason/updatedBy/updatedAt 决定官方客户端当前真正在用哪个号；handoff_snapshot
+// 只是切号交接时留下的快照，不能当作活跃官方占用。
+type shiftOwnerRecord struct {
+	Owner     string `json:"owner"`
+	Reason    string `json:"reason"`
+	UpdatedBy string `json:"updatedBy"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+func (r shiftOwnerRecord) ownerLower() string {
+	return strings.ToLower(strings.TrimSpace(r.Owner))
+}
+
+func (r shiftOwnerRecord) isRevoked() bool {
+	return r.ownerLower() == "revoked"
+}
+
+func (r shiftOwnerRecord) isHandoffSnapshot() bool {
+	reason := strings.ToLower(strings.TrimSpace(r.Reason))
+	by := strings.ToLower(strings.TrimSpace(r.UpdatedBy))
+	return reason == "handoff_snapshot" || by == "switch_handoff" || strings.Contains(reason, "snapshot")
+}
+
+func (r shiftOwnerRecord) isOfficialCandidate() bool {
+	return r.ownerLower() == "official_client" && !r.isHandoffSnapshot()
+}
+
+// activeOfficialUID 在归属记录中选出当前唯一在官方客户端登录的账号。
+// 规则：只认 official_client 且不是 handoff_snapshot；多个候选时取 updatedAt
+// 最新者（官方客户端切号后旧号的残留记录不应继续冻结），并列时依次比较
+// lastUsedAt 较大者、uid 字典序，保证确定性。
+func activeOfficialUID(owners map[string]shiftOwnerRecord, rows map[string]shiftAccountRow) string {
+	best := ""
+	var bestAt, bestLast int64
+	for uid, rec := range owners {
+		if !rec.isOfficialCandidate() {
+			continue
+		}
+		row, inRows := rows[uid]
+		if rows != nil && !inRows {
+			continue // 账号已从 Shift 账号库消失，不能算活跃占用
+		}
+		if inRows && row.NeedsRelogin {
+			continue
+		}
+		if best == "" || rec.UpdatedAt > bestAt ||
+			(rec.UpdatedAt == bestAt && (row.LastUsedAt > bestLast ||
+				(row.LastUsedAt == bestLast && uid < best))) {
+			best, bestAt, bestLast = uid, rec.UpdatedAt, row.LastUsedAt
+		}
+	}
+	return best
+}
+
+// loadShiftOfficialOwners 返回 uid → 归属记录。Shift 的 credential-owner.json 以
 // accountId 为键，accountId→uid 映射来自 session_links.json；两份文件都只读。
-func loadShiftOfficialOwners(ownerPath, linksPath string) map[string]string {
-	out := map[string]string{}
+func loadShiftOfficialOwners(ownerPath, linksPath string) map[string]shiftOwnerRecord {
+	out := map[string]shiftOwnerRecord{}
 	ownerRaw, err := os.ReadFile(ownerPath)
 	if err != nil {
 		return out
 	}
 	var doc struct {
-		Accounts map[string]struct {
-			Owner string `json:"owner"`
-		} `json:"accounts"`
+		Accounts map[string]shiftOwnerRecord `json:"accounts"`
 	}
 	if err := json.Unmarshal(ownerRaw, &doc); err != nil {
 		return out
@@ -726,20 +832,9 @@ func loadShiftOfficialOwners(ownerPath, linksPath string) map[string]string {
 		if uid == "" {
 			uid = aid // 兼容以 uid 直接作键的部署
 		}
-		out[uid] = strings.TrimSpace(entry.Owner)
+		out[uid] = entry
 	}
 	return out
-}
-
-// isOfficialOwner 只有 Shift 明确把凭据交给官方客户端时才冻结；
-// shift / web2api / unknown 都不冻结（借用本身不换令牌，不构成多点刷新）。
-func isOfficialOwner(owner string) bool {
-	switch strings.ToLower(strings.TrimSpace(owner)) {
-	case "official_client", "official_client_active":
-		return true
-	default:
-		return false
-	}
 }
 
 // borrowedUIDs 返回当前借用中的 uid（排序稳定，供自检与面板展示）。

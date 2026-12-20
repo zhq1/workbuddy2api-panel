@@ -39,11 +39,19 @@ vm.runInContext(src.slice(as,ae)+'\n'+src.slice(start,end)+'\nthis.renderAccount
 const base={uid:'u1',nickname:'A',credits:100,credits_total:100,success_count:1,err_total:0};
 ctx.renderAccounts([Object.assign({},base,{shift_borrowed:true})]);
 assert.ok(tb.innerHTML.includes('借用 Shift AT'),'borrowed row tag: '+tb.innerHTML);
-ctx.renderAccounts([Object.assign({},base,{shift_held:true,shift_borrowed:true})]);
-assert.ok(tb.innerHTML.includes('Shift 归属官方客户端'),'held row tag: '+tb.innerHTML);
+ctx.renderAccounts([Object.assign({},base,{shift_held:true,shift_borrowed:true,shift_state:'official_active'})]);
+assert.ok(tb.innerHTML.includes('官方客户端正在使用 · 自动冻结'),'held row tag: '+tb.innerHTML);
 assert.ok(/class="off held"/.test(tb.innerHTML),'held row highlight');
 assert.ok(/data-a="checkin"[^>]*disabled/.test(tb.innerHTML),'held row checkin disabled: '+tb.innerHTML);
-assert.equal(ctx.accStateOf({shift_held:true,auth_state:'ok'}),'official_held','shift held state归类');
+assert.equal(ctx.accStateOf({shift_held:true,shift_state:'official_active',auth_state:'ok'}),'official_held','shift held state归类');
+ctx.renderAccounts([Object.assign({},base,{shift_state:'revoked'})]);
+assert.ok(tb.innerHTML.includes('Shift 已吊销 · 需重新登录'),'revoked row tag: '+tb.innerHTML);
+assert.ok(/class="off held"/.test(tb.innerHTML),'revoked row highlight');
+assert.ok(/data-a="checkin"[^>]*disabled/.test(tb.innerHTML),'revoked row checkin disabled: '+tb.innerHTML);
+assert.ok(/data-a="balance"[^>]*disabled/.test(tb.innerHTML),'revoked row balance disabled: '+tb.innerHTML);
+assert.ok(tb.innerHTML.includes('需重新登录'),'revoked row action label: '+tb.innerHTML);
+assert.ok(!tb.innerHTML.includes('自动冻结中'),'revoked row must not show auto-freeze label: '+tb.innerHTML);
+assert.equal(ctx.accStateOf({shift_state:'revoked',auth_state:'ok'}),'shift_revoked','revoked state归类');
 ctx.renderAccounts([Object.assign({},base,{shift_held:false,shift_borrowed:false})]);
 assert.ok(!tb.innerHTML.includes('借用 Shift AT'),'normal row must not show borrow tag');
 console.log('shift borrow row indicators passed');`
@@ -208,7 +216,7 @@ func TestShiftScanTabInAddAccountModal(t *testing.T) {
 		`data-tab="shift"`, `id="addTabShift"`, `id="btnShiftAccountsScan"`,
 		`id="shiftAccountsBody"`, `id="shiftAccountsNote"`, `id="shiftAccountsErr"`,
 		`id="btnAddShiftAccounts"`, `>Shift 扫描<`, `>名称</th>`, `>UID</th>`,
-		`>ID</th>`, `>积分</th>`, `>令牌</th>`, `>池内状态</th>`,
+		`>ID</th>`, `>积分</th>`, `>状态</th>`, `>池内状态</th>`,
 	} {
 		if !strings.Contains(string(html), want) {
 			t.Fatalf("index.html 缺少 %s", want)
@@ -244,7 +252,9 @@ const ctx={String,Number,Math,Date,Object,Array,JSON,RegExp,console,
  esc:s=>String(s==null?'':s), fmtCredit:n=>String(n),
  toast:()=>{}, shiftAccounts:[
   {uid:'uid-12345678',id:'aid-98765432',nickname:'海梅',phone:'181****6517',credits:88,credits_total:100,token_status:'ready',in_pool:true,virtual:true,borrowed:true},
-  {uid:'uid-ffffffff',id:'aid-00000000',nickname:'呦',credits:null,token_status:'expired',in_pool:false,virtual:false,borrowed:false}
+  {uid:'uid-ffffffff',id:'aid-00000000',nickname:'呦',credits:null,token_status:'expired',in_pool:false,virtual:false,borrowed:false},
+  {uid:'uid-revoked000',id:'aid-rev00000',nickname:'劼',credits:null,token_status:'revoked',shift_state:'revoked',in_pool:true,virtual:true,borrowed:false},
+  {uid:'uid-official00',id:'aid-off00000',nickname:'唐',credits:0,credits_total:100,token_status:'ready',shift_state:'official_active',in_pool:true,virtual:true,borrowed:true}
  ], shiftSelected:new Set(['uid-12345678'])};
 vm.createContext(ctx);
 vm.runInContext(src.slice(start,end)+'\nthis.renderShiftAccounts=renderShiftAccounts;',ctx);
@@ -257,6 +267,11 @@ assert.ok(h.includes('88/100'),'credits: '+h);
 assert.ok(h.includes('借用中'),'pool status: '+h);
 assert.ok(/checked/.test(h),'selected checkbox: '+h);
 assert.ok(h.includes('已过期'),'expired token: '+h);
+assert.ok(h.includes('已吊销 · 需重新登录'),'revoked state: '+h);
+assert.ok(/data-shift-uid="uid-revoked000"[^>]*disabled/.test(h),'revoked checkbox disabled: '+h);
+assert.ok(!/data-shift-uid="uid-revoked000"[^>]*checked/.test(h),'revoked must not be checked: '+h);
+assert.ok(h.includes('官方客户端正在使用'),'official active state: '+h);
+assert.ok(h.includes('官方客户端占用 · 已冻结'),'official pool state: '+h);
 assert.ok(!h.includes('SECRET_AT'),'token must not render');
 console.log('shift scan render passed');`
 	path := filepath.Join(t.TempDir(), "shift-scan-render.cjs")

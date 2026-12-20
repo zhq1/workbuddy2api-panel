@@ -137,14 +137,42 @@ func TestLoadShiftOfficialOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := loadShiftOfficialOwners(owner, links)
-	if !isOfficialOwner(got["u1"]) {
-		t.Fatalf("u1 should freeze: %+v", got)
+	if !got["u1"].isOfficialCandidate() {
+		t.Fatalf("u1 should be official candidate: %+v", got)
 	}
-	if isOfficialOwner(got["u2"]) || isOfficialOwner(got["nope"]) {
+	if got["u2"].isOfficialCandidate() || got["nope"].isOfficialCandidate() {
 		t.Fatalf("shift/unknown must not freeze: %+v", got)
 	}
-	if !isOfficialOwner(got["u3"]) {
+	if !got["u3"].isOfficialCandidate() {
 		t.Fatal("direct uid key should be supported")
+	}
+}
+
+// 覆盖矩阵 SB-OWNER-02：handoff_snapshot 不算官方占用；revoked 不算官方占用且标记吊销。
+func TestLoadShiftOfficialOwnerReasons(t *testing.T) {
+	dir := t.TempDir()
+	owner := filepath.Join(dir, "owner.json")
+	links := filepath.Join(dir, "links.json")
+	raw := `{"accounts":{
+		"aid-1":{"owner":"official_client","reason":"handoff_snapshot","updatedBy":"switch_handoff","updatedAt":400},
+		"aid-2":{"owner":"revoked","reason":"revoked","updatedBy":"refresh","updatedAt":500},
+		"aid-3":{"owner":"official_client","reason":"switch","updatedBy":"switch","updatedAt":300}
+	}}`
+	if err := os.WriteFile(owner, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(links, []byte(`{"groups":[{"members":[{"accountId":"aid-1","uid":"u1"},{"accountId":"aid-2","uid":"u2"},{"accountId":"aid-3","uid":"u3"}]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := loadShiftOfficialOwners(owner, links)
+	if got["u1"].isOfficialCandidate() {
+		t.Fatalf("handoff_snapshot must not be active official: %+v", got["u1"])
+	}
+	if !got["u2"].isRevoked() || got["u2"].isOfficialCandidate() {
+		t.Fatalf("revoked record misclassified: %+v", got["u2"])
+	}
+	if !got["u3"].isOfficialCandidate() {
+		t.Fatalf("switch record should be official candidate: %+v", got["u3"])
 	}
 }
 
@@ -541,5 +569,165 @@ func TestShiftBorrowExpireCachedWithoutDiskRead(t *testing.T) {
 	b.expireCached(time.Now())
 	if b.IsBorrowed("u1") || p.ShiftBorrowed("u1") || a.AccessTokenValue() != "own-at" {
 		t.Fatal("expireCached must clear borrow without disk read")
+	}
+}
+
+// 覆盖矩阵 SB-OWNER-03：官方客户端同时只认定一个活跃账号；handoff_snapshot 不冻结；
+// 多候选取 updatedAt 最新者；revoked 不注入令牌并冻结；Shift 重登后自动恢复借用。
+// 编号 SB-OWNER-03 | 场景 四账号官方/交接快照/吊销/旧残留 | 输入 accounts+owner JSON |
+// 预期 仅唐冻结、zhq/旧残留正常借用、呦 revoked 冻结不借用、重登恢复 | 实际 scanOnce 状态断言 | 覆盖目标 真实状态映射
+func TestShiftBorrowOnlyActiveOfficialOwnerFreezes(t *testing.T) {
+	b, p, _, dir := newBorrowTestRig(t)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	rowsJSON := `[
+		{"uid":"u1","id":"aid-1","nickname":"唐","access_token":"shift-at-1","expiresAt":` + strconv.FormatInt(far, 10) + `},
+		{"uid":"u2","id":"aid-2","nickname":"zhq","access_token":"shift-at-2","expiresAt":` + strconv.FormatInt(far, 10) + `},
+		{"uid":"u3","id":"aid-3","nickname":"呦","access_token":"shift-at-3","expiresAt":` + strconv.FormatInt(far, 10) + `,"needs_relogin":true,"needs_relogin_reason":"refresh token revoked"},
+		{"uid":"u4","id":"aid-4","nickname":"旧残留","access_token":"shift-at-4","expiresAt":` + strconv.FormatInt(far, 10) + `}
+	]`
+	ownerJSON := `{"accounts":{
+		"u1":{"owner":"official_client","reason":"switch","updatedBy":"switch","updatedAt":300},
+		"u2":{"owner":"official_client","reason":"handoff_snapshot","updatedBy":"switch_handoff","updatedAt":400},
+		"u3":{"owner":"revoked","reason":"revoked","updatedBy":"refresh","updatedAt":500},
+		"u4":{"owner":"official_client","reason":"switch","updatedBy":"switch","updatedAt":100}
+	}}`
+	accountsPath := filepath.Join(dir, "accounts.json")
+	ownerPath := filepath.Join(dir, "credential-owner.json")
+	if err := os.WriteFile(accountsPath, []byte(rowsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownerPath, []byte(ownerJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.saveManifest(map[string]bool{"u2": true, "u3": true, "u4": true}); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+
+	if !p.ShiftHeld("u1") || p.ShiftStateOf("u1") != pool.ShiftStateOfficial || !b.IsBorrowed("u1") {
+		t.Fatalf("u1 official active should be frozen+borrowed: held=%v state=%q borrowed=%v", p.ShiftHeld("u1"), p.ShiftStateOf("u1"), b.IsBorrowed("u1"))
+	}
+	for _, uid := range []string{"u2", "u4"} {
+		if p.ShiftHeld(uid) || p.ShiftStateOf(uid) != pool.ShiftStateNormal || !b.IsBorrowed(uid) {
+			t.Fatalf("%s should be normal borrowed (not official): held=%v state=%q borrowed=%v", uid, p.ShiftHeld(uid), p.ShiftStateOf(uid), b.IsBorrowed(uid))
+		}
+		if got := p.AuthByUID(uid).AccessTokenValue(); got == "" || strings.HasPrefix(got, "own-") {
+			t.Fatalf("%s should use Shift AT, got %q", uid, got)
+		}
+	}
+	if p.ShiftHeld("u3") || p.ShiftStateOf("u3") != pool.ShiftStateRevoked || !p.Held("u3") || p.CanTouch("u3") {
+		t.Fatalf("u3 revoked state mismatch: held=%v state=%q heldAny=%v touch=%v", p.ShiftHeld("u3"), p.ShiftStateOf("u3"), p.Held("u3"), p.CanTouch("u3"))
+	}
+	if b.IsBorrowed("u3") || p.AuthByUID("u3").AccessTokenValue() != "" {
+		t.Fatalf("revoked u3 must not borrow Shift AT: borrowed=%v at=%q", b.IsBorrowed("u3"), p.AuthByUID("u3").AccessTokenValue())
+	}
+	if held := p.ShiftHeldUIDs(); len(held) != 1 || held[0] != "u1" {
+		t.Fatalf("only one official active expected, got %v", held)
+	}
+	st := b.Stats()
+	if st["frozen"] != 1 || st["borrowed"] != 3 || st["revoked"] != 1 {
+		t.Fatalf("stats mismatch: %+v", st)
+	}
+
+	// Shift 重新登录后：吊销标记消失，下一轮自动恢复借用并解冻。
+	if err := os.WriteFile(accountsPath, []byte(`[
+		{"uid":"u1","access_token":"shift-at-1","expiresAt":`+strconv.FormatInt(far, 10)+`},
+		{"uid":"u2","access_token":"shift-at-2","expiresAt":`+strconv.FormatInt(far, 10)+`},
+		{"uid":"u3","access_token":"shift-at-3-new","expiresAt":`+strconv.FormatInt(far, 10)+`},
+		{"uid":"u4","access_token":"shift-at-4","expiresAt":`+strconv.FormatInt(far, 10)+`}
+	]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownerPath, []byte(`{"accounts":{
+		"u1":{"owner":"official_client","reason":"switch","updatedBy":"switch","updatedAt":300},
+		"u2":{"owner":"shift","reason":"oauth_relogin","updatedBy":"oauth_relogin","updatedAt":400},
+		"u3":{"owner":"shift","reason":"oauth_relogin","updatedBy":"oauth_relogin","updatedAt":500},
+		"u4":{"owner":"shift","reason":"oauth_relogin","updatedBy":"oauth_relogin","updatedAt":100}
+	}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.scanOnce()
+	if p.Held("u3") || p.ShiftStateOf("u3") != pool.ShiftStateNormal || !b.IsBorrowed("u3") {
+		t.Fatalf("u3 should recover after relogin: held=%v state=%q borrowed=%v", p.Held("u3"), p.ShiftStateOf("u3"), b.IsBorrowed("u3"))
+	}
+	if got := p.AuthByUID("u3").AccessTokenValue(); got != "shift-at-3-new" {
+		t.Fatalf("u3 borrowed AT after relogin = %q", got)
+	}
+}
+
+// 覆盖矩阵 SB-VIEW-02：扫描清单暴露真实状态（官方使用/正常/吊销），无令牌字段。
+// 编号 SB-VIEW-02 | 场景 三账号官方/交接快照/吊销 | 输入 accounts+owner JSON |
+// 预期 u1 official_active、u2 normal、u3 revoked+token_status revoked | 实际 Accounts() 断言 | 覆盖目标 添加账号弹窗状态列
+func TestShiftAccountsViewStates(t *testing.T) {
+	b, _, _, dir := newBorrowTestRig(t)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	rowsJSON := `[
+		{"uid":"u1","nickname":"唐","access_token":"AT1","expiresAt":` + strconv.FormatInt(far, 10) + `},
+		{"uid":"u2","nickname":"zhq","access_token":"AT2","expiresAt":` + strconv.FormatInt(far, 10) + `},
+		{"uid":"u3","nickname":"呦","access_token":"AT3","expiresAt":` + strconv.FormatInt(far, 10) + `,"needs_relogin":true}
+	]`
+	ownerJSON := `{"accounts":{
+		"u1":{"owner":"official_client","reason":"switch","updatedBy":"switch","updatedAt":300},
+		"u2":{"owner":"official_client","reason":"handoff_snapshot","updatedBy":"switch_handoff","updatedAt":400},
+		"u3":{"owner":"revoked","reason":"revoked","updatedBy":"refresh","updatedAt":500}
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(rowsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "credential-owner.json"), []byte(ownerJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := b.Accounts()
+	byUID := map[string]map[string]any{}
+	for _, r := range rows {
+		byUID[fmt.Sprint(r["uid"])] = r
+	}
+	if byUID["u1"]["shift_state"] != pool.ShiftStateOfficial || byUID["u1"]["token_status"] != "ready" || byUID["u1"]["owner"] != "official_client" {
+		t.Fatalf("u1 official state mismatch: %+v", byUID["u1"])
+	}
+	if byUID["u2"]["shift_state"] != pool.ShiftStateNormal {
+		t.Fatalf("u2 snapshot should be normal: %+v", byUID["u2"])
+	}
+	if byUID["u3"]["shift_state"] != pool.ShiftStateRevoked || byUID["u3"]["token_status"] != "revoked" || byUID["u3"]["owner"] != "revoked" {
+		t.Fatalf("u3 revoked state mismatch: %+v", byUID["u3"])
+	}
+	raw, _ := json.Marshal(rows)
+	for _, leak := range []string{"AT1", "AT2", "AT3", "access_token", "refresh_token"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("view leaked %q: %s", leak, raw)
+		}
+	}
+}
+
+// 覆盖矩阵 SB-VIRT-02：已吊销账号不允许新加入账号池；混选时跳过吊销号并返回列表。
+// 编号 SB-VIRT-02 | 场景 吊销号/混合勾选 | 输入 accounts 含 revoked + ready |
+// 预期 纯吊销报错；混合只加可用号并回传 revoked | 实际 AddVirtualAccounts 断言 | 覆盖目标 入池边界
+func TestShiftAddVirtualAccountsSkipsRevoked(t *testing.T) {
+	b, p, _, dir := newBorrowTestRig(t)
+	accounts := `[
+		{"uid":"u2","nickname":"呦","access_token":"AT2","needs_relogin":true},
+		{"uid":"u3","nickname":"海梅","access_token":"AT3"}
+	]`
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(accounts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owners := `{"accounts":{"u2":{"owner":"revoked","reason":"revoked","updatedAt":500}}}`
+	if err := os.WriteFile(filepath.Join(dir, "credential-owner.json"), []byte(owners), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onlyRevoked := b.AddVirtualAccounts([]string{"u2"})
+	if onlyRevoked["ok"] != false || !strings.Contains(fmt.Sprint(onlyRevoked["error"]), "吊销") {
+		t.Fatalf("adding revoked only must fail: %+v", onlyRevoked)
+	}
+	res := b.AddVirtualAccounts([]string{"u2", "u3"})
+	if res["ok"] != true || res["added"] != 1 {
+		t.Fatalf("mixed add result = %+v", res)
+	}
+	revoked, _ := res["revoked"].([]string)
+	if len(revoked) != 1 || revoked[0] != "u2" {
+		t.Fatalf("revoked skipped list = %+v", res)
+	}
+	if p.AuthByUID("u2") != nil || p.AuthByUID("u3") == nil || !p.AuthByUID("u3").ShiftBorrowVirtual {
+		t.Fatalf("pool membership mismatch: u2=%v u3=%v", p.AuthByUID("u2"), p.AuthByUID("u3"))
 	}
 }

@@ -44,7 +44,7 @@ func (p *Pool) QuotaScanTargets(models []string, maxCostPerAcct int, now time.Ti
 
 	out := make([]QuotaScanTarget, 0, len(p.byUID)*2)
 	for uid, e := range p.byUID {
-		if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
+		if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || e.shiftState == ShiftStateRevoked {
 			continue // 停用/暂停/官方占用（手动标记或自动检测）的号不主动打上游
 		}
 		realm := e.a.Realm()

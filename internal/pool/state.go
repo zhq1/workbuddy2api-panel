@@ -1042,6 +1042,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DesktopHeld:          e.desktopHeld,
 		ShiftHeld:            e.shiftHeld,
 		ShiftBorrowed:        e.shiftBorrowed,
+		ShiftState:           e.shiftState,
 		ShiftBorrowVirtual:   e.a != nil && e.a.ShiftBorrowVirtual,
 		Group:                e.group,
 		Remark:               e.remark,
