@@ -23,6 +23,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,14 +90,29 @@ type shiftBorrower struct {
 	mu    sync.RWMutex
 	stats shiftBorrowStats
 
-	// cacheMu 保护下面两组解析缓存。只有 stat 指纹变化时才重新 ReadFile+Unmarshal。
-	cacheMu sync.Mutex
-	accSig  shiftFileSig
-	accRows map[string]shiftAccountRow
-	accErr  error
-	ownSig  shiftFileSig
-	lnkSig  shiftFileSig
-	owners  map[string]shiftOwnerRecord
+	// 缓存：账号库、归属、Shift 自身鉴权失败证据（error.log / gateway-rejections /
+	// refresh-audit）。任何一份 stat 指纹变化才重新 ReadFile+Unmarshal。
+	cacheMu  sync.Mutex
+	accSig   shiftFileSig
+	accRows  map[string]shiftAccountRow
+	accOrder []string // accounts.json 数组顺序（error.log 的 account=N 是 1-based 下标）
+	accErr   error
+	ownSig   shiftFileSig
+	lnkSig   shiftFileSig
+	owners   map[string]shiftOwnerRecord
+	errSig   shiftFileSig
+	gwSig    shiftFileSig
+	audSig   shiftFileSig
+	evidence shiftAuthEvidence
+}
+
+// shiftAuthEvidence 是 Shift 自身记录里「当前访问令牌已被上游 401 鉴权拒绝」的证据。
+// Shift UI 会据此标异常，但 accounts.json 的 needs_relogin 只在 refresh 失败时才写；
+// 只借用不刷新时 AT 被 401 拒绝不会落进 needs_relogin，所以必须单独读这些日志。
+type shiftAuthEvidence struct {
+	errorLog401   map[int]int64    // error.log: account 序号(1-based) → 最近一次 401 时间(ms)
+	gatewayReject map[string]int64 // gateway-rejections.json: accountId → ts(ms)
+	auditRevoked  map[int]int64    // refresh-audit.jsonl: account 序号(1-based) → revoked ts(ms)
 }
 
 // shiftAccountRow accounts.json 中本策略真正关心的字段；其余字段一概忽略，
@@ -112,6 +129,7 @@ type shiftAccountRow struct {
 	ExpiresAt   json.Number `json:"expiresAt"`
 	// NeedsRelogin 是 Shift 自己判定的「已吊销 / 需重新登录」，与归属记录互补。
 	NeedsRelogin bool  `json:"needs_relogin"`
+	RefreshedAt  int64 `json:"refreshedAt"` // 当前 AT 的签发/刷新时刻(ms)，用于过滤旧的 401 证据
 	LastUsedAt   int64 `json:"lastUsedAt"`
 	// profile_raw 只取昵称兜底与手机号展示；不读头像/微信 ID 等无关字段。
 	ProfileRaw struct {
@@ -198,7 +216,13 @@ func (b *shiftBorrower) filesChanged() bool {
 		return true
 	}
 	// 归属文件始终纳管：即使冻结开关关闭，也要及时发现 revoked 状态变化。
-	return statShiftFile(b.ownerPath()) != b.ownSig || statShiftFile(b.linksPath()) != b.lnkSig
+	if statShiftFile(b.ownerPath()) != b.ownSig || statShiftFile(b.linksPath()) != b.lnkSig {
+		return true
+	}
+	// 鉴权失败证据同样 5 秒级探测：Shift 自己采到 401 后不必等 30 秒全量评估。
+	return statShiftFile(b.errorLogPath()) != b.errSig ||
+		statShiftFile(b.gatewayRejectionsPath()) != b.gwSig ||
+		statShiftFile(b.refreshAuditPath()) != b.audSig
 }
 
 // Guard 挂在 Client.RefreshGuard 的最前面：借用号一律拒绝刷新。
@@ -286,6 +310,8 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 		owners, _ = b.readOwners()
 	}
 	officialUID := activeOfficialUID(owners, rows)
+	ev, _, _ := b.readAuthEvidence()
+	failedAt := shiftAuthFailedTimes(ev, b.accountOrder(), rows)
 	want := b.loadManifest()
 	now := time.Now()
 	out := make([]map[string]any, 0, len(rows))
@@ -296,7 +322,7 @@ func (b *shiftBorrower) Accounts() []map[string]any {
 		}
 		status, inPool := b.pool.Status(row.UID)
 		rec := owners[row.UID]
-		revoked := row.NeedsRelogin || rec.isRevoked()
+		revoked := row.NeedsRelogin || rec.isRevoked() || shiftEvidenceInvalid(failedAt[row.UID], row)
 		tokenStatus := "ready"
 		if revoked {
 			tokenStatus = "revoked"
@@ -368,6 +394,8 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 		return map[string]any{"ok": false, "error": "读取 Shift 账号库失败：" + err.Error()}
 	}
 	owners, _ := b.readOwners()
+	ev, _, _ := b.readAuthEvidence()
+	failedAt := shiftAuthFailedTimes(ev, b.accountOrder(), rows)
 	// 清单以本次勾选为准：取消勾选 = 从池移除借用槽位（不动真实凭证账号）。
 	want := map[string]bool{}
 	added, already := 0, 0
@@ -383,7 +411,7 @@ func (b *shiftBorrower) AddVirtualAccounts(uids []string) map[string]any {
 			unknown = append(unknown, uid)
 			continue
 		}
-		if row.NeedsRelogin || owners[uid].isRevoked() {
+		if row.NeedsRelogin || owners[uid].isRevoked() || shiftEvidenceInvalid(failedAt[uid], row) {
 			revokedUIDs = append(revokedUIDs, uid)
 			continue
 		}
@@ -538,6 +566,20 @@ func (b *shiftBorrower) linksPath() string {
 	return filepath.Join(b.shiftDir(), "session_links.json")
 }
 
+// errorLogPath / gatewayRejectionsPath / refreshAuditPath 是 Shift 自己记录鉴权
+// 失败的文件（只读）。Shift UI 据此标异常，面板借用判断必须同源才能及时一致。
+func (b *shiftBorrower) errorLogPath() string {
+	return filepath.Join(b.shiftDir(), "error.log")
+}
+
+func (b *shiftBorrower) gatewayRejectionsPath() string {
+	return filepath.Join(b.shiftDir(), "gateway-rejections.json")
+}
+
+func (b *shiftBorrower) refreshAuditPath() string {
+	return filepath.Join(b.shiftDir(), "refresh-audit.jsonl")
+}
+
 // expireCached 用上一轮解析结果判到期：纯内存、零磁盘读，让借用在 5 秒内
 // 跟上令牌过期，不等全量评估周期。缓存为空（首轮未跑/读取失败）时不动。
 func (b *shiftBorrower) expireCached(now time.Time) {
@@ -574,9 +616,47 @@ func (b *shiftBorrower) readAccounts() (map[string]shiftAccountRow, error, bool)
 	if sig == b.accSig && b.accRows != nil {
 		return b.accRows, b.accErr, false
 	}
-	rows, err := loadShiftAccounts(path)
-	b.accRows, b.accErr, b.accSig = rows, err, sig
+	rows, order, err := loadShiftAccountsOrdered(path)
+	b.accRows, b.accOrder, b.accErr, b.accSig = rows, order, err, sig
 	return rows, err, true
+}
+
+// accountOrder 返回 accounts.json 的 uid 顺序快照（并发安全，供 error.log 下标映射）。
+func (b *shiftBorrower) accountOrder() []string {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	out := make([]string, len(b.accOrder))
+	copy(out, b.accOrder)
+	return out
+}
+
+// readAuthEvidence 读 Shift 侧鉴权失败证据：stat 指纹都没变时复用缓存（零读盘）。
+// 返回值 reads 只计真实读盘的文件数，缺失的文件不读也不计。
+func (b *shiftBorrower) readAuthEvidence() (shiftAuthEvidence, int, bool) {
+	errPath, gwPath, audPath := b.errorLogPath(), b.gatewayRejectionsPath(), b.refreshAuditPath()
+	esig, gsig, asig := statShiftFile(errPath), statShiftFile(gwPath), statShiftFile(audPath)
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	if esig == b.errSig && gsig == b.gwSig && asig == b.audSig {
+		return b.evidence, 0, false
+	}
+	ev := shiftAuthEvidence{}
+	reads := 0
+	if esig.exist {
+		ev.errorLog401 = loadShiftErrorLog401(errPath)
+		reads++
+	}
+	if gsig.exist {
+		ev.gatewayReject = loadShiftGatewayRejections(gwPath)
+		reads++
+	}
+	if asig.exist {
+		ev.auditRevoked = loadShiftRefreshAuditRevoked(audPath)
+		reads++
+	}
+	b.evidence = ev
+	b.errSig, b.gwSig, b.audSig = esig, gsig, asig
+	return ev, reads, true
 }
 
 // readOwners 读归属 + 映射：两份文件指纹都没变时复用缓存。
@@ -598,6 +678,7 @@ func (b *shiftBorrower) readOwners() (map[string]shiftOwnerRecord, bool) {
 // 不碰池内其他账号。
 func (b *shiftBorrower) scanOnce() {
 	accounts, err, readAcc := b.readAccounts()
+	order := b.accountOrder()
 	// 清单驱动的借用槽位先对齐：重启/热重载/取消勾选后都能自愈，不依赖 auth 文件。
 	// 复用本轮已读到的 rows，避免额外一次读盘污染 files_read 指标。
 	b.ensureVirtualAccounts(accounts)
@@ -607,6 +688,8 @@ func (b *shiftBorrower) scanOnce() {
 		// 归属文件始终读取：冻结开关关闭时也要识别 revoked 并阻止借用坏令牌。
 		owners, readOwn = b.readOwners()
 	}
+	ev, readEv, _ := b.readAuthEvidence()
+	failedAt := shiftAuthFailedTimes(ev, order, accounts)
 	// 官方客户端同一时刻只应有一个账号在用：按归属记录里的最新 switch 判定唯一
 	// 活跃号；handoff_snapshot 是切号时留下的快照，绝不算官方占用。
 	officialUID := activeOfficialUID(owners, accounts)
@@ -616,7 +699,7 @@ func (b *shiftBorrower) scanOnce() {
 		Enabled:       true,
 		AccountsFound: len(accounts),
 		LastScan:      now,
-		FilesRead:     boolInt(readAcc) + boolInt(readOwn)*2,
+		FilesRead:     boolInt(readAcc) + boolInt(readOwn)*2 + readEv,
 	}
 	if err != nil {
 		s.LastError = err.Error()
@@ -633,9 +716,10 @@ func (b *shiftBorrower) scanOnce() {
 			continue
 		}
 		rec := owners[st.UID]
-		// Shift 已吊销 / 需重新登录：不注入已失效的 AT，不参与选号与全部上游任务；
-		// 面板标「已吊销 · 需重新登录」，等 Shift 重新登录后下一轮自动恢复。
-		if row.NeedsRelogin || rec.isRevoked() {
+		// Shift 已吊销 / 需重新登录 / Shift 日志已有当前 AT 的 401 鉴权拒绝：
+		// 不注入已失效的 AT，不参与选号与全部上游任务；面板标「已吊销 · 需重新登录」，
+		// 等 Shift 重新登录（refreshedAt 更新）后下一轮自动恢复。
+		if row.NeedsRelogin || rec.isRevoked() || shiftEvidenceInvalid(failedAt[st.UID], row) {
 			b.clearBorrow(st.UID)
 			b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked)
 			s.Revoked++
@@ -712,18 +796,26 @@ func (b *shiftBorrower) clearBorrow(uid string) {
 // loadShiftAccounts 只读 accounts.json；兼容顶层数组与 {"accounts":[...]} / {"items":[...]}。
 // 重复的 uid 取第一条非空令牌（与 Shift 自己的账号库顺序一致）。
 func loadShiftAccounts(path string) (map[string]shiftAccountRow, error) {
+	rows, _, err := loadShiftAccountsOrdered(path)
+	return rows, err
+}
+
+// loadShiftAccountsOrdered 同 loadShiftAccounts，并保留账号在数组中的原始顺序：
+// order[i] 是第 i+1 个账号的 uid（空位保留 ""），对应 Shift 日志里 1-based 的
+// account=N 序号。error.log / refresh-audit 用该序号定位账号。
+func loadShiftAccountsOrdered(path string) (map[string]shiftAccountRow, []string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return map[string]shiftAccountRow{}, nil // 没装 Shift / 未配置：正常回退
+			return map[string]shiftAccountRow{}, nil, nil // 没装 Shift / 未配置：正常回退
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	var rows []shiftAccountRow
 	trimmed := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trimmed, "[") {
 		if err := json.Unmarshal(raw, &rows); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else {
 		var doc struct {
@@ -731,21 +823,150 @@ func loadShiftAccounts(path string) (map[string]shiftAccountRow, error) {
 			Items    []shiftAccountRow `json:"items"`
 		}
 		if err := json.Unmarshal(raw, &doc); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rows = append(doc.Accounts, doc.Items...)
 	}
 	out := make(map[string]shiftAccountRow, len(rows))
-	for _, row := range rows {
+	order := make([]string, len(rows))
+	for i, row := range rows {
 		uid := strings.TrimSpace(row.UID)
-		if uid == "" || strings.TrimSpace(row.AccessToken) == "" {
+		if uid == "" {
 			continue
 		}
 		if _, exists := out[uid]; !exists {
-			out[uid] = row
+			order[i] = uid
+			if strings.TrimSpace(row.AccessToken) != "" {
+				out[uid] = row
+			}
 		}
 	}
-	return out, nil
+	return out, order, nil
+}
+
+// shiftEvidenceInvalid 判定 Shift 日志里的 401/吊销证据是否针对当前 AT：
+// 证据时间必须晚于账号最近一次续期 refreshedAt（重登/刷新后旧证据自动失效）。
+func shiftEvidenceInvalid(failedAt int64, row shiftAccountRow) bool {
+	return failedAt > 0 && failedAt > row.RefreshedAt
+}
+
+// shiftAuthFailedTimes 把证据映射成 uid → 最近一次当前 AT 失效时间(ms)。
+func shiftAuthFailedTimes(ev shiftAuthEvidence, order []string, rows map[string]shiftAccountRow) map[string]int64 {
+	out := map[string]int64{}
+	for i, uid := range order {
+		if uid == "" {
+			continue
+		}
+		var ts int64
+		if t := ev.errorLog401[i+1]; t > ts {
+			ts = t
+		}
+		if t := ev.auditRevoked[i+1]; t > ts {
+			ts = t
+		}
+		if id := strings.TrimSpace(rows[uid].ID); id != "" {
+			if t := ev.gatewayReject[id]; t > ts {
+				ts = t
+			}
+		}
+		if ts > 0 {
+			out[uid] = ts
+		}
+	}
+	return out
+}
+
+// loadShiftErrorLog401 解析 Shift error.log（JSONL）：取 detail 里
+// "account=N ... http_status=401/response_code=401" 的最近一次时间（ms）。
+// 文件缺失/损坏行一律忽略：只作为额外证据，不影响既有判定。
+func loadShiftErrorLog401(path string) map[int]int64 {
+	out := map[int]int64{}
+	f, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 || !bytes.Contains(line, []byte("401")) {
+			continue
+		}
+		var rec struct {
+			Ts     int64  `json:"ts"`
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(line, &rec) != nil || rec.Ts <= 0 {
+			continue
+		}
+		idx, is401 := 0, false
+		for _, fld := range strings.Fields(rec.Detail) {
+			if v, ok := strings.CutPrefix(fld, "account="); ok {
+				if n, err := strconv.Atoi(v); err == nil {
+					idx = n
+				}
+			}
+			if fld == "http_status=401" || fld == "response_code=401" {
+				is401 = true
+			}
+		}
+		if idx > 0 && is401 && rec.Ts > out[idx] {
+			out[idx] = rec.Ts
+		}
+	}
+	return out
+}
+
+// loadShiftGatewayRejections 解析 gateway-rejections.json：accountId → 最近被网关
+// 拒绝的时间(ms)。键是 Shift 的 accountId（accounts.json 的 id 字段）。
+func loadShiftGatewayRejections(path string) map[string]int64 {
+	out := map[string]int64{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	var m map[string]int64
+	if json.Unmarshal(raw, &m) != nil {
+		return out
+	}
+	for id, ts := range m {
+		if id = strings.TrimSpace(id); id != "" && ts > 0 {
+			out[id] = ts
+		}
+	}
+	return out
+}
+
+// loadShiftRefreshAuditRevoked 解析 refresh-audit.jsonl：outcome=revoked 的
+// account 序号 → 最近一次吊销时间(ms)。
+func loadShiftRefreshAuditRevoked(path string) map[int]int64 {
+	out := map[int]int64{}
+	f, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 || !bytes.Contains(line, []byte("revoked")) {
+			continue
+		}
+		var rec struct {
+			Ts      int64  `json:"ts"`
+			Account int    `json:"account"`
+			Outcome string `json:"outcome"`
+		}
+		if json.Unmarshal(line, &rec) != nil || rec.Ts <= 0 || rec.Account <= 0 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(rec.Outcome), "revoked") && rec.Ts > out[rec.Account] {
+			out[rec.Account] = rec.Ts
+		}
+	}
+	return out
 }
 
 // shiftOwnerRecord 是 Shift credential-owner.json 中一条归属记录（只读元数据）。

@@ -282,3 +282,95 @@ console.log('shift scan render passed');`
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 }
+
+// 覆盖矩阵 UI-SB-07：账户池轮询会带动 Shift 扫描表静默刷新；状态条带找到/已吊销数。
+// 编号 UI-SB-07 | 场景 弹窗打开/关闭/页签隐藏/吊销号已勾选/接口失败 | 输入 node 执行 refreshShiftAccountsLive + refreshShiftBorrowStatus |
+// 预期 关闭或页签隐藏不打接口；打开时保留有效勾选、剔除吊销勾选、刷新表格与提示；失败保留旧表；状态条含找到/已吊销 | 实际 node 断言 | 覆盖目标 面板及时反映 Shift 异常
+func TestAppJSShiftAccountsLiveRefresh(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync(process.argv[2],'utf8');
+assert.ok(src.includes('refreshShiftAccountsLive();'),'refreshVisible/scan must call live refresh');
+const s=src.indexOf('async function refreshShiftAccountsLive('),e=src.indexOf('\nfunction shiftTokenText(');
+const bs=src.indexOf('async function refreshShiftBorrowStatus('),be=src.indexOf('// 立即扫描：走后端同一 scanOnce');
+assert.ok(s>=0&&e>s&&bs>=0&&be>bs,'slices not found');
+function makeDom(open,hidden){
+  const veil={classList:{contains:c=>c==='on'&&open}};
+  const tab={hidden:hidden};
+  const body={innerHTML:''};
+  const note={textContent:''};
+  const err={hidden:false,textContent:''};
+  const status={textContent:''},diag={textContent:''};
+  return {veil,tab,body,note,err,status,diag,
+    $:id=>({addVeil:veil,addTabShift:tab,shiftAccountsBody:body,shiftAccountsNote:note,shiftAccountsErr:err,shiftBorrowStatus:status,shiftBorrowDiag:diag}[id]||null)};
+}
+(async()=>{
+  // 1) 弹窗未打开 / 页签隐藏：不打接口、不动勾选
+  for(const [open,hidden] of [[false,false],[true,true]]){
+    const dom=makeDom(open,hidden);
+    let calls=0;
+    const ctx={String,Number,console,$:dom.$,api:async()=>{calls++;return {accounts:[]};},
+      accountOf:()=>null,shiftAccounts:[{uid:'u1'}],shiftSelected:new Set(['u1']),renderShiftAccounts:()=>{}};
+    vm.createContext(ctx);
+    vm.runInContext(src.slice(s,e)+'\nthis.refreshShiftAccountsLive=refreshShiftAccountsLive;',ctx);
+    await ctx.refreshShiftAccountsLive();
+    assert.equal(calls,0,'closed/hidden must skip api: '+open+'/'+hidden);
+    assert.equal(ctx.shiftSelected.size,1,'closed/hidden must keep selection');
+  }
+  // 2) 打开：保留有效勾选、剔除吊销、刷新表格与计数
+  const dom=makeDom(true,false);
+  let rendered=0,calls=0;
+  const list=[
+    {uid:'u1',nickname:'唐',shift_state:'revoked',token_status:'revoked',credits:null},
+    {uid:'u2',nickname:'zhq',shift_state:'normal',token_status:'ready',credits:5,credits_total:10},
+    {uid:'u3',nickname:'呦',shift_state:'normal',token_status:'ready',credits:null}
+  ];
+  const ctx2={String,Number,console,$:dom.$,api:async()=>{calls++;return {accounts:list};},
+    accountOf:uid=>uid==='u3'?{credits:88,credits_total:100}:null,
+    shiftAccounts:[{uid:'old'}],shiftSelected:new Set(['u1','u2','u3']),
+    renderShiftAccounts:()=>{rendered++;}};
+  vm.createContext(ctx2);
+  vm.runInContext(src.slice(s,e)+'\nthis.refreshShiftAccountsLive=refreshShiftAccountsLive;',ctx2);
+  await ctx2.refreshShiftAccountsLive();
+  assert.equal(calls,1,'open+visible must call api');
+  assert.equal(rendered,1,'must re-render table');
+  assert.equal(ctx2.shiftAccounts.length,3,'list replaced');
+  assert.ok(!ctx2.shiftSelected.has('u1'),'revoked uid must be dropped from selection');
+  assert.ok(ctx2.shiftSelected.has('u2')&&ctx2.shiftSelected.has('u3'),'valid selections kept');
+  assert.equal(ctx2.shiftAccounts[1].credits,5,'existing credits kept when non-zero');
+  assert.equal(ctx2.shiftAccounts[2].credits,88,'null credits filled from pool snapshot');
+  assert.ok(dom.note.textContent.includes('扫描到 3 个账号'),'note: '+dom.note.textContent);
+  assert.ok(dom.note.textContent.includes('已勾选 2 个'),'note count: '+dom.note.textContent);
+  assert.equal(dom.err.hidden,true,'error cleared');
+  // 3) 接口失败：保留旧表与勾选，不抛出
+  const dom3=makeDom(true,false);
+  const ctx3={String,Number,console,$:dom3.$,api:async()=>{throw new Error('boom');},
+    accountOf:()=>null,shiftAccounts:[{uid:'keep'}],shiftSelected:new Set(['keep']),
+    renderShiftAccounts:()=>{throw new Error('must not render on failure');}};
+  vm.createContext(ctx3);
+  vm.runInContext(src.slice(s,e)+'\nthis.refreshShiftAccountsLive=refreshShiftAccountsLive;',ctx3);
+  await ctx3.refreshShiftAccountsLive();
+  assert.equal(ctx3.shiftAccounts[0].uid,'keep','old table kept on failure');
+  assert.ok(ctx3.shiftSelected.has('keep'),'selection kept on failure');
+  // 4) 状态条：找到/已吊销/借用/冻结/过期/回退
+  const dom4=makeDom(true,false);
+  const ctx4={String,Number,console,$:dom4.$,
+    api:async()=>({enabled:true,accounts_found:4,borrowed:1,frozen:1,revoked:2,expired:0,fallback:0,files_read:0,last_scan:'2026-12-21T01:05:00+08:00'})};
+  vm.createContext(ctx4);
+  vm.runInContext(src.slice(bs,be)+'\nthis.refreshShiftBorrowStatus=refreshShiftBorrowStatus;',ctx4);
+  await ctx4.refreshShiftBorrowStatus();
+  const st=dom4.status.textContent;
+  for(const want of ['找到 4 个','借用 1 个','冻结 1 个','已吊销 2 个']) assert.ok(st.includes(want),'status missing '+want+': '+st);
+  console.log('shift live refresh passed');
+})().catch(e=>{console.error(e);process.exit(1);});`
+	path := filepath.Join(t.TempDir(), "shift-live.cjs")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, path, "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+}
