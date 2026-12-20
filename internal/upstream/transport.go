@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
@@ -131,8 +132,32 @@ func newTLSDialer(d *net.Dialer, cfg *tls.Config, fp string) func(context.Contex
 		if err != nil {
 			return nil, err
 		}
-		return tlsHandshake(ctx, raw, addr, cfg, fp)
+		// 允许单次请求在上下文里覆盖指纹档位（Shift 借用对齐号走 rustls 形态），
+		// 未携带时回落 Transport 构造期的默认档位。
+		return tlsHandshake(ctx, raw, addr, cfg, tlsFingerprintFromContext(ctx, fp))
 	}
+}
+
+// tlsFpCtxKey 请求上下文里的 TLS 指纹覆盖键。
+type tlsFpCtxKey struct{}
+
+// withTLSFingerprint 把本次请求要用的 ClientHello 档位挂到上下文；直连
+// DialTLSContext 与代理池 TLSOver 在拨号时都从这里取，保证两条路径同档。
+func withTLSFingerprint(ctx context.Context, fp string) context.Context {
+	if ctx == nil || fp == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tlsFpCtxKey{}, fp)
+}
+
+// tlsFingerprintFromContext 读取上下文覆盖的档位，空则回落 fallback。
+func tlsFingerprintFromContext(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if fp, ok := ctx.Value(tlsFpCtxKey{}).(string); ok && fp != "" {
+			return fp
+		}
+	}
+	return fallback
 }
 
 // TLSOver 在已建好的原始连接上做与直连完全相同的 TLS 握手（同一指纹档位、同一请求头重排）。
@@ -140,7 +165,9 @@ func newTLSDialer(d *net.Dialer, cfg *tls.Config, fp string) func(context.Contex
 // 调用直连的 DialTLSContext，经代理的流量会退回 Go 原生握手；SOCKS 时更糟，直连的
 // DialTLSContext 会绕过代理直接出网。raw 由调用方建立，握手失败时由本函数关闭。
 func (c *Client) TLSOver(ctx context.Context, raw net.Conn, addr string) (net.Conn, error) {
-	return tlsHandshake(ctx, raw, addr, nil, c.TLSFingerprint)
+	// 经代理的请求同样尊重请求上下文里的指纹覆盖（Shift 借用对齐号），
+	// 否则直连走 rustls 形态、经代理却退回 Node 形态，出口指纹会分叉。
+	return tlsHandshake(ctx, raw, addr, nil, tlsFingerprintFromContext(ctx, c.TLSFingerprint))
 }
 
 // tlsHandshake 在 raw 上按指纹档位握手，返回包了请求头重排的明文连接；失败时关闭 raw。
@@ -162,12 +189,16 @@ func tlsHandshake(ctx context.Context, raw net.Conn, addr string, cfg *tls.Confi
 	// 复刻路径：uTLS 手搓 ClientHello。ALPN 刻意留空——官方 Node 栈就是
 	// 不带 ALPN，这与 Transport 禁 h2 的口径一致（见 newTransport 注释）。
 	if useNodeFingerprint(fp) {
+		spec := officialHelloSpec()
+		if strings.EqualFold(strings.TrimSpace(fp), TLSFingerprintShift) {
+			spec = shiftHelloSpec()
+		}
 		uc := utls.UClient(raw, &utls.Config{
 			ServerName:         host,
 			InsecureSkipVerify: insecure,
 			MinVersion:         tls.VersionTLS12,
 		}, utls.HelloCustom)
-		if perr := uc.ApplyPreset(officialHelloSpec()); perr != nil {
+		if perr := uc.ApplyPreset(spec); perr != nil {
 			raw.Close()
 			return nil, fmt.Errorf("tls fingerprint preset: %w", perr)
 		}

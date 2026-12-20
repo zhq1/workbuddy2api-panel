@@ -163,6 +163,18 @@ func (c *Client) shiftBorrowAligned(a *auth.Auth) bool {
 	return c != nil && c.ShiftBorrowAlign && a != nil && a.BorrowedAccessTokenValue() != ""
 }
 
+// tlsFingerprintForAuth 本次账号请求应使用的 ClientHello 档位。
+// 对齐借用号走 Shift（rustls）形态；其余回落全局 TLSFingerprint（默认 node）。
+func (c *Client) tlsFingerprintForAuth(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return TLSFingerprintShift
+	}
+	if c != nil && c.TLSFingerprint != "" {
+		return c.TLSFingerprint
+	}
+	return TLSFingerprintNode
+}
+
 // clientIdentityPlatform 返回 X-Client-Platform 取值：借用对齐号走 Shift 所在的
 // macOS 客户端形态，其余保持官方 Windows 桌面端默认值。
 func (c *Client) clientIdentityPlatform(a *auth.Auth) string {
@@ -216,6 +228,9 @@ func (c *Client) dropClientIdentityHeaders(req *http.Request) {
 // global 账号整体送错品牌段可能触发上游 403 code 11140 "request illegal" 风控。
 // 官方无任何 UA 随机化，故默认确定性。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
 	ver := c.clientVersion(a)
 	return "WorkBuddy/" + ver + " " + uaBrandFor(a) + "/" + ver + " CLI/" + c.cliVersion(a)
 }
@@ -251,12 +266,16 @@ func (c *Client) defaultWorkBuddyUA() string {
 //
 // 2026-12-16 CN 5.13.1 与 GL 5.12.5 动态抓包：/v3/config 均改为 RPC 层三段式
 // （CN `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`；
-//  GL `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`），并带 X-Requested-With。
+//
+//	GL `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`），并带 X-Requested-With。
 //
 // 历史反例（保留警示）：更早的 `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0` 与
 // `CLI/2.63.2 CodeBuddy/2.63.2` 是从旧版 IDE 客户端抄的，WorkBuddy 分发包里
 // 根本不存在这两个串，属于最显眼的非官方指纹。
 func (c *Client) v3ProbeUA(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
 	ver := c.clientVersion(a)
 	brand := uaBrandFor(a)
 	return brand + "/" + ver + " " + brand + "/" + ver + " CLI/" + c.cliVersion(a)
@@ -268,6 +287,9 @@ func (c *Client) v3ProbeUA(a *auth.Auth) string {
 // 退化为重复请求，无害）。**不要**据此认为存在「按 UA 分族的第三族模型」：
 // 2026-10-30 实测国内 5.9.3 两族返回完全相同，global 侧两路本来就同串。
 func (c *Client) v3ProbeUALite(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
 	return "WorkBuddy/" + c.clientVersion(a) + " CLI/" + c.cliVersion(a)
 }
 
@@ -287,6 +309,9 @@ func (c *Client) v3ProbeUALite(a *auth.Auth) string {
 // CN 下与 userAgent() 同值（品牌段本来就是驼峰），只有 global 会分叉——旧实现让
 // global 的 RPC 请求也发 `WorkBuddy/…` 首段，与真机不符。
 func (c *Client) rpcUAFor(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
 	}
@@ -300,6 +325,9 @@ func (c *Client) rpcUAFor(a *auth.Auth) string {
 // 显式覆盖兼容既有覆盖逻辑：用户配了即以用户值为准（自定义品牌/版本），
 // 未配则走官方桌面端默认形态（global 换 `WorkBuddy AI` 平台段）。
 func (c *Client) userAgent(a *auth.Auth) string {
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
 	}
@@ -316,7 +344,13 @@ func (c *Client) userAgent(a *auth.Auth) string {
 // 此前 CN 侧发 `WorkBuddy/<ver>`：那是「按客户端 UA 推理」的产物，实测不符。
 // 显式 client_name="SaaS" 时仍不设 UA（保留既有逃生开关，还原 Go 默认 UA）。
 func (c *Client) billingUA(a *auth.Auth) string {
-	if c == nil || c.attributionClientName() == "SaaS" {
+	if c == nil {
+		return ""
+	}
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
+	if c.attributionClientName() == "SaaS" {
 		return ""
 	}
 	return "axios/1.16.1"
@@ -337,17 +371,20 @@ func isCheckinPath(p string) bool {
 //	CN: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.13.1 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36
 //	GL: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36
 func (c *Client) checkinUA(a *auth.Auth) string {
-	if c == nil || c.attributionClientName() == "SaaS" {
+	if c == nil {
+		return ""
+	}
+	// Shift 借用对齐号：整串逐字节使用 Shift 桌面端 UA（macOS + Chrome/152.0.0.0），
+	// 不再拼接 WorkBuddy Electron 版本段——借用 AT 属于 Shift 会话，不是 WorkBuddy 桌面端。
+	if c.shiftBorrowAligned(a) {
+		return ShiftUA
+	}
+	if c.attributionClientName() == "SaaS" {
 		return ""
 	}
 	ver := c.clientVersion(a)
 	const suffix = " Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
 	head := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-	// Shift 借用对齐号：Shift 运行在 macOS，UA 的平台段同步对齐为 macOS 形态，
-	// 避免同一枚借用 AT 在签到/计费族暴露 Windows 客户端身份。
-	if c.shiftBorrowAligned(a) {
-		head = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
-	}
 	if c.globalOn(a) {
 		return head + "WorkBuddyAI/" + ver + " workbuddy-ai/" + ver + suffix
 	}
@@ -1088,7 +1125,9 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 		}
 		req.Header.Set("Accept-Language", lang)
 	}
-	if c != nil && c.UserAgent != "" {
+	if c != nil && c.shiftBorrowAligned(a) {
+		req.Header.Set("User-Agent", ShiftUA)
+	} else if c != nil && c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	} else if ua := c.checkinUA(a); ua != "" && isCheckinPath(req.URL.Path) {
 		req.Header.Set("User-Agent", ua)

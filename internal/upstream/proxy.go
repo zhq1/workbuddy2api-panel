@@ -63,6 +63,11 @@ func (c *Client) do(req *http.Request, a *auth.Auth, chat bool) (*http.Response,
 	}
 	req = normalizeHeaderSpelling(req)
 	applyConnectionHeader(req)
+	// 单请求 TLS 指纹档位：借用对齐号走 Shift（rustls）ClientHello，其余沿用默认。
+	// 放在唯一出站口，直连 DialTLSContext 与代理池 TLSOver 都从上下文取档位。
+	if a != nil {
+		req = req.WithContext(withTLSFingerprint(req.Context(), c.tlsFingerprintForAuth(a)))
+	}
 	client := c.HTTP
 	if chat {
 		client = c.chatHTTP()
@@ -74,5 +79,5 @@ func (c *Client) do(req *http.Request, a *auth.Auth, chat bool) (*http.Response,
 		return client.Do(req)
 	}
 	// 代理池也要按凭据分池：同一节点上两个账号共用一条 TCP 同样是身份泄漏。
-	return c.ProxyPool.Do(client, req, a.UID, a.Realm(), credKey(a))
+	return c.ProxyPool.Do(client, req, a.UID, a.Realm(), c.credPoolKey(a))
 }

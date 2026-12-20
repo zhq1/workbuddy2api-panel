@@ -26,6 +26,7 @@ package upstream
 import (
 	"crypto/tls"
 	"fmt"
+	"math/rand"
 	"strings"
 
 	utls "github.com/refraction-networking/utls"
@@ -37,6 +38,10 @@ const (
 	TLSFingerprintNode = "node"
 	// TLSFingerprintGo 用 crypto/tls 原生形态（排障/回滚用）。
 	TLSFingerprintGo = "go"
+	// TLSFingerprintShift 复刻 Shift 桌面端（Rust reqwest + rustls 0.23.43 + ring）
+	// 形态，仅用于启用对齐的 Shift 借用号出站；不暴露为 upstream.tls_fingerprint
+	// 配置项（配置仍只有 node / go），由借用对齐开关隐式选择。
+	TLSFingerprintShift = "shift"
 )
 
 // 真机实测常量（抓包取得，用于回归断言，不是推算值）。
@@ -113,8 +118,8 @@ func officialHelloSpec() *utls.ClientHelloSpec {
 				utls.CurveP256, // 23
 				utls.CurveP384, // 24
 			}}, // 10
-			&utls.SupportedPointsExtension{SupportedPoints: []byte{0}}, // 11
-			&utls.SessionTicketExtension{},                             // 35
+			&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},                        // 11
+			&utls.SessionTicketExtension{},                                                    // 35
 			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: officialSigAlgs}, // 13
 			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
 				{Group: utls.X25519},
@@ -125,6 +130,100 @@ func officialHelloSpec() *utls.ClientHelloSpec {
 				tls.VersionTLS12,
 			}}, // 43
 		},
+	}
+}
+
+// Shift（WorkBuddy Shift 0.10.8）出站实测指纹（2026-12-21 本机抓包）。
+//
+// 证据来源：/Applications/WorkBuddy Shift.app/Contents/MacOS/workbuddy-shift-desktop
+// 为 Rust/Tauri 二进制，依赖 reqwest 0.12.28 / 0.13.4 + hyper-rustls 0.27.9 +
+// rustls 0.23.43 + ring；在隔离 HOME 下经本地代理抓取 16 次 /v2/*、/billing/*
+// 的 ClientHello，全部 258 字节、字段集合一致，仅扩展顺序每次随机排列：
+//
+//	JA3  = 771,4866-4865-4867-49196-49195-52393-49200-49199-52392-255,
+//	       13-10-11-5-0-45-51-16-35-23-43,29-23-24,0  （扩展顺序按 rustls 随机化）
+//	JA4  = t13d0b0aht_61a7ad8aa9b6_867a6ff6dde3      （排序后稳定值）
+//
+// 字段要点：TLS1.3 cipher 顺序 1302/1301/1303；TLS1.2 仅 ECDSA/RSA GCM+CHACHA
+// 共 6 个；尾部带 0x00ff（EMPTY_RENEGOTIATION_INFO_SCSV）；11 个扩展含
+// status_request(5) 与 ALPN=http/1.1，不含 renegotiation_info(65281)；
+// sigalgs 9 项（ECDSA 在前，无 ed25519/ed448/pss_pss）；groups 29/23/24；
+// key_share 仅 X25519；supported_versions 0304/0303；pskmode DHE。
+const (
+	// ShiftJA4 Shift rustls 链路的 JA4（扩展排序后稳定值；JA3 因扩展随机换序而变化）。
+	ShiftJA4 = "t13d0b0aht_61a7ad8aa9b6_867a6ff6dde3"
+	// ShiftUA Shift 桌面端 API 请求的 User-Agent（macOS 分支，逐字节取自二进制）。
+	ShiftUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+)
+
+// shiftCipherSuites rustls 0.23.43 ring 默认 cipher 顺序（含尾部 0x00ff SCSV）。
+var shiftCipherSuites = []uint16{
+	tls.TLS_AES_256_GCM_SHA384,                        // 0x1302
+	tls.TLS_AES_128_GCM_SHA256,                        // 0x1301
+	tls.TLS_CHACHA20_POLY1305_SHA256,                  // 0x1303
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,       // 0xc02c
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,       // 0xc02b
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, // 0xcca9
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,         // 0xc030
+	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,         // 0xc02f
+	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,   // 0xcca8
+	0x00ff, // TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+}
+
+// shiftSigAlgs Shift ClientHello 的 signature_algorithms（顺序即真机字节序）。
+var shiftSigAlgs = []utls.SignatureScheme{
+	0x0503, // ecdsa_secp384r1_sha384
+	0x0403, // ecdsa_secp256r1_sha256
+	0x0807, // rsa_pss_pss_sha256
+	0x0806, // rsa_pss_pss_sha384
+	0x0805, // rsa_pss_pss_sha512
+	0x0804, // rsa_pss_rsae_sha256
+	0x0601, // rsa_pkcs1_sha512
+	0x0501, // rsa_pkcs1_sha384
+	0x0401, // rsa_pkcs1_sha256
+}
+
+// shiftExtensions 返回 Shift 的 11 个扩展（基准顺序；实际每次握手续随机洗牌）。
+// 集合与参数逐字节取自抓包：status_request 5 字节 `01 0000 0000`、ALPN 仅
+// http/1.1、EMS/session_ticket 空载荷、supported_versions 0304/0303、
+// psk_modes 仅 DHE、key_share 仅 X25519。
+func shiftExtensions() []utls.TLSExtension {
+	return []utls.TLSExtension{
+		&utls.SNIExtension{},
+		&utls.StatusRequestExtension{},
+		&utls.SupportedCurvesExtension{Curves: []utls.CurveID{
+			utls.X25519,    // 29
+			utls.CurveP256, // 23
+			utls.CurveP384, // 24
+		}},
+		&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
+		&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: shiftSigAlgs},
+		&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
+		&utls.ExtendedMasterSecretExtension{},
+		&utls.SessionTicketExtension{},
+		&utls.SupportedVersionsExtension{Versions: []uint16{
+			tls.VersionTLS13,
+			tls.VersionTLS12,
+		}},
+		&utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}},
+		&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
+			{Group: utls.X25519},
+		}},
+	}
+}
+
+// shiftHelloSpec 复刻 Shift（rustls 0.23.43）ClientHello。
+// rustls 默认每次连接随机化扩展顺序（抓包 16/16 顺序互异），JA3 因此逐连接变化、
+// JA4（排序计算）恒为 ShiftJA4；这里同样每次洗牌，避免固定排列成为新的判别特征。
+func shiftHelloSpec() *utls.ClientHelloSpec {
+	exts := shiftExtensions()
+	rand.Shuffle(len(exts), func(i, j int) { exts[i], exts[j] = exts[j], exts[i] })
+	return &utls.ClientHelloSpec{
+		TLSVersMin:         tls.VersionTLS12,
+		TLSVersMax:         tls.VersionTLS13,
+		CipherSuites:       shiftCipherSuites,
+		CompressionMethods: []byte{0},
+		Extensions:         exts,
 	}
 }
 

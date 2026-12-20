@@ -239,13 +239,23 @@ func (c *Client) clientFor(base *http.Client, a *auth.Auth) *http.Client {
 	}
 	// 基座要经锁读：SetBase 可能在配置热重载时与请求并发。
 	baseTr := c.connPools.baseTransport()
-	tr := c.connPools.transport(credKey(a))
+	tr := c.connPools.transport(c.credPoolKey(a))
 	if tr == nil || tr == baseTr {
 		return base
 	}
 	cp := *base
 	cp.Transport = tr
 	return &cp
+}
+
+// credPoolKey 连接池隔离键：在 credKey 基础上，Shift 借用对齐号追加 "|shift" 变体，
+// 避免借用前后的请求复用同一条握手指纹不同的空闲连接（同一 UID 自有/借用交替时）。
+func (c *Client) credPoolKey(a *auth.Auth) string {
+	key := credKey(a)
+	if key != "" && c.shiftBorrowAligned(a) {
+		return key + "|shift"
+	}
+	return key
 }
 
 // CloseIdleFor 回收某账号的空闲连接（该账号失败后别牵连其他账号）。

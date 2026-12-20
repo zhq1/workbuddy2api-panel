@@ -257,7 +257,7 @@ func main() {
 	// 借用总开关关闭时恒 false，出站请求头与引入本功能前完全一致。
 	up.ShiftBorrowAlign = cfg.Pool.ShiftBorrow.Enabled && cfg.Pool.ShiftBorrow.AlignClientIdentity
 	if up.ShiftBorrowAlign {
-		log.Printf("Shift 借用指纹对齐已启用：借用号出站使用 macOS 形态（X-Client-Platform=macos / macOS UA / 不注入全局 X-Device-Token）")
+		log.Printf("Shift 借用指纹对齐已启用：借用号出站对齐 Shift（UA=%s / TLS rustls JA4=%s / X-Client-Platform=macos / 不注入全局 X-Device-Token）", upstream.ShiftUA, upstream.ShiftJA4)
 	}
 
 	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡

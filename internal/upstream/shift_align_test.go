@@ -134,3 +134,101 @@ func TestShiftBorrowAlignDeviceToken(t *testing.T) {
 		})
 	}
 }
+
+// 覆盖矩阵 SA-03-06/07：Shift 借用对齐号 UA 逐字节等于 Shift 桌面端串；关闭/未借用零回归。
+// 编号 SA-03-06 | 场景 对齐+借用全路径 UA | 输入 chat/billing/checkin/RPC/desktop/UserAgent覆盖 |
+// 预期 User-Agent 恒等于 ShiftUA（Chrome/152.0.0.0 Safari/537.36，无 Electron 段） | 实际 逐路径头断言 | 覆盖目标 逐字节对齐 Shift
+// 编号 SA-03-07 | 场景 对齐关闭或未借用 | 输入 同上路径 × 两种状态 |
+// 预期 保持 WorkBuddy 三段式 / axios/1.16.1 / Chrome/138 Electron / 自定义 UA | 实际 逐路径头断言 | 覆盖目标 开关边界零泄漏
+func TestShiftBorrowAlignUAExact(t *testing.T) {
+	const (
+		chatUA    = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+		axiosUA   = "axios/1.16.1"
+		checkinRe = "Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
+	)
+	for _, tc := range []struct {
+		id      string
+		align   bool
+		borrow  bool
+		cfgUA   string
+		aligned bool
+	}{
+		{"SA-03-06", true, true, "", true},
+		{"SA-03-06-config-ua", true, true, "custom-ua", true},
+		{"SA-03-07-off", false, true, "", false},
+		{"SA-03-07-unborrowed", true, false, "", false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			c := New()
+			c.ShiftBorrowAlign = tc.align
+			c.UserAgent = tc.cfgUA
+			a := &auth.Auth{UID: "u-shift", AccessToken: "own-at", RefreshToken: "own-rt", Nickname: "shift"}
+			if tc.borrow {
+				a.SetBorrowedAccessToken("shift-at")
+			}
+			type probe struct {
+				name string
+				ua   func() string
+			}
+			probes := []probe{
+				{"chat", func() string {
+					req := httptest.NewRequest("POST", "https://www.workbuddy.cn/v2/chat/completions", nil)
+					c.ChatHeaders(req, a, "", ChatMeta{})
+					return req.Header.Get("User-Agent")
+				}},
+				{"billing", func() string {
+					req := httptest.NewRequest("POST", "https://www.workbuddy.cn/billing/meter/get-user-resource-summary", nil)
+					c.BillingHeaders(req, a)
+					return req.Header.Get("User-Agent")
+				}},
+				{"checkin", func() string {
+					req := httptest.NewRequest("POST", "https://www.workbuddy.cn/billing/meter/daily-checkin", nil)
+					c.BillingHeaders(req, a)
+					return req.Header.Get("User-Agent")
+				}},
+				{"rpc", func() string {
+					req := httptest.NewRequest("POST", "https://www.workbuddy.cn/v2/report", nil)
+					c.CommonHeaders(req, a)
+					return req.Header.Get("User-Agent")
+				}},
+				{"desktop", func() string { return c.desktopUA(a) }},
+				{"userAgent", func() string { return c.userAgent(a) }},
+			}
+			for _, p := range probes {
+				got := p.ua()
+				if tc.aligned {
+					if got != ShiftUA {
+						t.Errorf("%s %s: UA = %q want %q", tc.id, p.name, got, ShiftUA)
+					}
+					continue
+				}
+				// 非对齐态：不得出现 Shift 的 Chrome/152 串。
+				if got == ShiftUA || strings.Contains(got, "Chrome/152.0.0.0") {
+					t.Errorf("%s %s: 非对齐态泄漏 Shift UA: %q", tc.id, p.name, got)
+				}
+				switch {
+				case tc.cfgUA != "":
+					if got != tc.cfgUA {
+						t.Errorf("%s %s: UA = %q want %q", tc.id, p.name, got, tc.cfgUA)
+					}
+				case p.name == "chat" || p.name == "rpc" || p.name == "userAgent":
+					if got != chatUA {
+						t.Errorf("%s %s: UA = %q want %q", tc.id, p.name, got, chatUA)
+					}
+				case p.name == "billing":
+					if got != axiosUA {
+						t.Errorf("%s %s: UA = %q want %q", tc.id, p.name, got, axiosUA)
+					}
+				case p.name == "checkin":
+					if !strings.HasSuffix(got, checkinRe) {
+						t.Errorf("%s %s: UA = %q want suffix %q", tc.id, p.name, got, checkinRe)
+					}
+				case p.name == "desktop":
+					if got != chatUA {
+						t.Errorf("%s %s: UA = %q want %q", tc.id, p.name, got, chatUA)
+					}
+				}
+			}
+		})
+	}
+}
