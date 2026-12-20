@@ -2851,6 +2851,14 @@ const CFG_MAP = {
   desktop_detect_proc_match: ['pool', 'desktop_detect', 'proc_match'],
   refresh_owner_gate_enabled: ['pool', 'refresh_owner_gate', 'enabled'],
   refresh_owner_gate_shift_dir: ['pool', 'refresh_owner_gate', 'shift_dir'],
+  // Shift 凭据只读借用：全部在装配期建扫描器/闸门，面板改完需重启。
+  shift_borrow_enabled: ['pool', 'shift_borrow', 'enabled'],
+  shift_borrow_shift_dir: ['pool', 'shift_borrow', 'shift_dir'],
+  shift_borrow_accounts_file: ['pool', 'shift_borrow', 'accounts_file'],
+  shift_borrow_owner_file: ['pool', 'shift_borrow', 'owner_file'],
+  shift_borrow_links_file: ['pool', 'shift_borrow', 'links_file'],
+  shift_borrow_scan_interval_seconds: ['pool', 'shift_borrow', 'scan_interval_seconds'],
+  shift_borrow_freeze_on_official_owner: ['pool', 'shift_borrow', 'freeze_on_official_owner'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],
@@ -2897,7 +2905,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file', 'shift_borrow_owner_file', 'shift_borrow_links_file']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -2937,7 +2945,31 @@ async function loadConfig() {
     $('cfgKey').title = d.api_key_env_managed ? '访问密钥由启动环境变量设置，请在部署配置中修改。' : '';
     $('cfgNote').textContent = managed.length ? '由启动环境管理：' + managed.join('、') : '';
     refreshEffortDowngradeNote(); // 回填后按当前值算一次降级提示
+    void refreshShiftBorrowStatus(); // 借用策略运行快照（接口不存在时静默跳过）
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
+}
+
+// Shift 凭据只读借用的只读运行快照：借用/冻结/回退数量 + 最近扫描。
+// 老版本后端没有这个接口时保持「—」，不影响配置页其他部分。
+async function refreshShiftBorrowStatus() {
+  const el = $('shiftBorrowStatus');
+  if (!el) return;
+  try {
+    const d = await api('shift_borrow');
+    if (!d) return;
+    if (d.enabled === false) {
+      el.textContent = '运行状态：已关闭（沿用面板自有凭据）';
+      return;
+    }
+    const parts = [
+      '借用 ' + (d.borrowed || 0) + ' 个',
+      '冻结 ' + (d.frozen || 0) + ' 个',
+      '回退 ' + (d.fallback || 0) + ' 个',
+      '最近扫描 ' + (d.last_scan || '—'),
+    ];
+    if (d.last_error) parts.push('上次错误：' + d.last_error);
+    el.textContent = '运行状态：' + parts.join(' / ');
+  } catch (e) { /* 老版本无此接口，忽略 */ }
 }
 
 /* 默认网关档位不支持提示：选中档位若高于/低于某些模型的支持范围，网关会按

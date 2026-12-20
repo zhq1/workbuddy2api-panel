@@ -750,6 +750,46 @@ type Config struct {
 			Enabled  bool   `json:"enabled"`
 			ShiftDir string `json:"shift_dir"`
 		} `json:"refresh_owner_gate"`
+		// ShiftBorrow 账户池「Shift 凭据只读借用」策略（默认开启）。
+		//
+		// 目的：同一账号不要让两个程序各自持有刷新令牌（RT）。历史上反复掉号的
+		// 根因是 Shift 与面板各自 OAuth 登录/刷新，旧 RT 被一方再次使用 → 上游判
+		// token family 重放并撤销整条 family，两端一起被踢。本策略让面板**不持有
+		// 可刷新的凭据**：只从 Shift 的本地账号库读取访问令牌（AT）用于 requests，
+		// RT 一概不碰（零 refresh 请求）。
+		//
+		// Enabled=true（缺省）：启动扫描器按 uid 把 Shift 账户库中的 AT 借用为
+		// 面板账号的「请求令牌」（纯内存，不写 auths/、不写 Shift 文件）。找不到
+		// 对应 uid 时自动回退面板自有 auths/ 凭据（不改动现有添加账号流程）。
+		// Enabled=false：完全关闭借用，面板回到原有凭据行为（零回归）。
+		//
+		// 注意：借用的 AT 只用于「发起上游请求」，不是把 Shift 账号导入面板；
+		// 账号的启停/冷却/选号/定时任务等全部沿用面板池内同名 uid 的既有状态。
+		// 借用号禁止刷新；若需要换令牌，请到 Shift 续期/重登，面板下次扫描自动跟上。
+		ShiftBorrow struct {
+			// Enabled 总开关，缺省 true。关闭后扫描器不启动、不借用、不冻结，
+			// 也不改任何请求行为（与增加本功能之前完全一致）。
+			Enabled bool `json:"enabled"`
+			// ShiftDir Shift 配置目录；留空按平台默认 <home>/.workbuddy-shift。
+			// 仅读取，本策略从不写这个目录里的任何文件。
+			ShiftDir string `json:"shift_dir"`
+			// AccountsFile Shift 账号库路径（含 AT/uid）；留空 = <ShiftDir>/accounts.json。
+			AccountsFile string `json:"accounts_file"`
+			// OwnerFile Shift 凭据归属文件；留空 = <ShiftDir>/credential-owner.json。
+			// 与 FreezeOnOfficialOwner 配合：归属为 official_client 时冻结该 uid。
+			OwnerFile string `json:"owner_file"`
+			// LinksFile Shift accountId→uid 映射文件；留空 = <ShiftDir>/session_links.json。
+			// 仅用于在 OwnerFile 里按 accountId 找到对应 uid。
+			LinksFile string `json:"links_file"`
+			// ScanIntervalSeconds 扫描周期（秒），缺省 30，合法 5~3600。
+			// 每轮只是读几个本地 JSON 文件（KB 级），不是上游请求。
+			// Shift 刷新/重登后新 AT 会在一个周期内被面板用上。
+			ScanIntervalSeconds int `json:"scan_interval_seconds"`
+			// FreezeOnOfficialOwner 当 Shift 记录该 uid 归属官方客户端时冻结，
+			// 缺省 true。冻结后该 uid 的全部上游操作停手（选号/任务/面板按钮），
+			// 与现有 desktop_detect 的冻结效果一致。关闭后只借用不冻结。
+			FreezeOnOfficialOwner bool `json:"freeze_on_official_owner"`
+		} `json:"shift_borrow"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -1152,6 +1192,15 @@ func Default() *Config {
 	// 刷新前 owner 闸门默认启用：只读客户端/Shift 状态，命中才拒绝刷新。
 	c.Pool.RefreshOwnerGate.Enabled = true
 	c.Pool.RefreshOwnerGate.ShiftDir = ""
+	// Shift 凭据只读借用默认开启：面板不持有可刷新凭据，只借用 Shift 的 AT。
+	// 只读本地账号库、零上游请求、零凭据写回；关闭后回到旧模式。
+	c.Pool.ShiftBorrow.Enabled = true
+	c.Pool.ShiftBorrow.ShiftDir = ""
+	c.Pool.ShiftBorrow.AccountsFile = ""
+	c.Pool.ShiftBorrow.OwnerFile = ""
+	c.Pool.ShiftBorrow.LinksFile = ""
+	c.Pool.ShiftBorrow.ScanIntervalSeconds = 30
+	c.Pool.ShiftBorrow.FreezeOnOfficialOwner = true
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
@@ -1641,6 +1690,10 @@ func (c *Config) normalize() error {
 	// 客户端登录自动检测周期：<=0 回落 20 秒，上限 5 分钟（避免误配成忙循环或形同虚设）。
 	if c.Pool.DesktopDetect.IntervalSeconds <= 0 || c.Pool.DesktopDetect.IntervalSeconds > 300 {
 		c.Pool.DesktopDetect.IntervalSeconds = 20
+	}
+	// Shift 借用扫描周期：<=0 或超出 5~3600 秒回落 30 秒（防误配成忙循环/形同虚设）。
+	if c.Pool.ShiftBorrow.ScanIntervalSeconds < 5 || c.Pool.ShiftBorrow.ScanIntervalSeconds > 3600 {
+		c.Pool.ShiftBorrow.ScanIntervalSeconds = 30
 	}
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()

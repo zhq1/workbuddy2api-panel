@@ -51,14 +51,14 @@ func (p *Pool) DesktopHeldUIDs() []string {
 	return out
 }
 
-// HeldUIDs 返回所有因任一原因冻结的 uid（手动 officialHeld ∪ 自动 desktopHeld），
+// HeldUIDs 返回所有因任一原因冻结的 uid（manual ∪ desktop ∪ Shift 归属），
 // 去重排序。供 overview 展示「总冻结数」与运维核对，不参与选号/任务判定。
 func (p *Pool) HeldUIDs() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	out := make([]string, 0)
 	for uid, e := range p.byUID {
-		if e.officialHeld || e.desktopHeld {
+		if e.officialHeld || e.desktopHeld || e.shiftHeld {
 			out = append(out, uid)
 		}
 	}

@@ -255,7 +255,13 @@ func main() {
 	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡
 	// 「此刻在用」，解冻后上一代 RT 仍会撞 family revoke；这一层零 RT 请求。
 	ownerGate := newOwnerGate(cfg, p)
+	// Shift 凭据只读借用：借用号不持有可刷新凭据，闸门置于最前，
+	// 无论 owner 闸门开关如何都保证零 RT 请求。
+	shiftBorrow := newShiftBorrower(cfg, p)
 	up.RefreshGuard = func(uid string, rt string) error {
+		if err := shiftBorrow.Guard(uid, rt); err != nil {
+			return err
+		}
 		// revoke 闸门独立于 owner 闸门：即使 owner 检查被关，已 revoke 的 family
 		// 也必须在发 RT 请求前停住。
 		if p.RevokeBlocked(uid) {
@@ -661,6 +667,7 @@ func main() {
 		OfficialHoldDir:      officialHoldDir(cfg),
 		OfficialHoldEnabled:  cfg.Pool.OfficialHold.Enabled,
 		DesktopDetectEnabled: cfg.Pool.DesktopDetect.Enabled,
+		ShiftBorrowStats:     shiftBorrow.Stats,
 		ReattachShiftDir:     resolveShiftDir(cfg),
 		OnAccountAdded:       addedHold.onAccountAdded,
 		APIKey:               cfg.APIKey,
@@ -808,6 +815,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Shift 只读借用扫描挂在服务生命周期上：ctx 取消即停。首轮同步执行，
+	// 保证服务开始接请求前借用态/冻结态已就绪（失败则回退自有凭据）。
+	shiftBorrow.Start(ctx)
 	// 模型限流映射 tracker 的后台刷新（重算额度快照、落盘策略）挂在服务生命周期上：
 	// ctx 一取消就停，不留孤儿 goroutine。
 	modelLimits.Start(ctx)
@@ -1434,6 +1444,14 @@ func restartRequiredFields(current, next *Config) []string {
 	// owner 闸门在启动装配期注入 Client.RefreshGuard，改完必须重启。
 	changed("pool.refresh_owner_gate.enabled", current.Pool.RefreshOwnerGate.Enabled, next.Pool.RefreshOwnerGate.Enabled)
 	changed("pool.refresh_owner_gate.shift_dir", current.Pool.RefreshOwnerGate.ShiftDir, next.Pool.RefreshOwnerGate.ShiftDir)
+	// Shift 借用策略在装配期建扫描器/闸门，面板改完必须重启（不热切换，避免借用态与冻结态半更新）。
+	changed("pool.shift_borrow.enabled", current.Pool.ShiftBorrow.Enabled, next.Pool.ShiftBorrow.Enabled)
+	changed("pool.shift_borrow.shift_dir", current.Pool.ShiftBorrow.ShiftDir, next.Pool.ShiftBorrow.ShiftDir)
+	changed("pool.shift_borrow.accounts_file", current.Pool.ShiftBorrow.AccountsFile, next.Pool.ShiftBorrow.AccountsFile)
+	changed("pool.shift_borrow.owner_file", current.Pool.ShiftBorrow.OwnerFile, next.Pool.ShiftBorrow.OwnerFile)
+	changed("pool.shift_borrow.links_file", current.Pool.ShiftBorrow.LinksFile, next.Pool.ShiftBorrow.LinksFile)
+	changed("pool.shift_borrow.scan_interval_seconds", current.Pool.ShiftBorrow.ScanIntervalSeconds, next.Pool.ShiftBorrow.ScanIntervalSeconds)
+	changed("pool.shift_borrow.freeze_on_official_owner", current.Pool.ShiftBorrow.FreezeOnOfficialOwner, next.Pool.ShiftBorrow.FreezeOnOfficialOwner)
 	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。

@@ -205,7 +205,11 @@ type Status struct {
 	// DesktopHeld 官方客户端登录自动检测冻结：仅当本机 WorkBuddy 客户端进程在跑、
 	// 且其认证文件的 uid 命中本号时置位，与 officialHeld 正交、效果叠加。
 	// 纯内存态（不持久化）：进程退出或切号后由扫描器自动清除，重启后重新检测。
-	DesktopHeld     bool      `json:"desktop_held,omitempty"`
+	DesktopHeld bool `json:"desktop_held,omitempty"`
+	// ShiftHeld Shift 借用策略的冻结：该 uid 在 Shift 归属记录里归官方客户端时置位，
+	// 效果与 DesktopHeld 相同（退出选号 + 跳过全部上游操作），纯内存不持久化。
+	// 由 Shift 借用扫描器单一控制；策略关闭或归属解除时自动清除。
+	ShiftHeld       bool      `json:"shift_held,omitempty"`
 	Group           string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
 	Remark          string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
 	SuccessCount    int64     `json:"success_count,omitempty"`
@@ -361,6 +365,9 @@ type entry struct {
 	// 且认证 uid 命中本号时置位，进程退出/切号即由扫描器清除。纯内存、不落盘，
 	// 与 officialHeld 正交（任一为真即冻结）。不写 reason、不碰冷却/熔断。
 	desktopHeld bool
+	// shiftHeld Shift 借用策略冻结（Shift 归属 official_client）：纯内存、不落盘，
+	// 与 officialHeld/desktopHeld 正交，任一为真即退出选号 + 跳过全部上游任务。
+	shiftHeld bool
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
 	group string
@@ -544,7 +551,7 @@ func (e *entry) windowTokens(model string, window time.Duration, now time.Time) 
 // 连败降权与冷却/熔断同入本判定（取更长者不叠加：三个截止是并列的或门，
 // 只要任一未到期即不可选，天然「并存取更远者」——不需要显式比较长短）。
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled || e.paused || e.officialHeld || e.desktopHeld {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -565,7 +572,7 @@ func (e *entry) healthy(now time.Time) bool {
 // healthyForModel 与 ServableNow 共用本谓词，保证 chat 选号与探活口径一致。
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
-	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
+	if e.disabled || e.paused || e.officialHeld || e.desktopHeld || e.shiftHeld || !e.until.IsZero() || !e.degradeUntil.IsZero() || !e.breakerUntil.IsZero() {
 		return false
 	}
 	for _, mc := range e.modelCooldowns {

@@ -56,6 +56,14 @@ type Auth struct {
 	wbSealed        map[string]bool
 	wbDoc           map[string]any
 	expiresAtMillis bool
+
+	// borrowedAT 是「Shift 凭据只读借用」策略注入的请求令牌（纯运行态，不落盘）。
+	// 非空时 AccessTokenValue 优先返回它，出站请求头因此使用 Shift 当前 AT；
+	// AccessToken 原值保留在内存里供 SaveAtomic 使用（借用令牌绝不落盘到 auths/）。
+	// 借用号的 refresh 由 main 的 RefreshGuard 独立拒绝（零 RT 请求），故这里不会
+	// 与 refresh 写回冲突；策略关闭/账号在 Shift 中消失时 ClearBorrowedAccessToken。
+	// 与 a.mu 同锁保护。
+	borrowedAT string
 }
 
 // Lock 供同进程内其他包（upstream.RefreshToken）在改写 Auth 字段期间加锁。
@@ -79,7 +87,41 @@ func (a *Auth) AccessTokenValue() string {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.borrowedAT != "" {
+		return a.borrowedAT
+	}
 	return a.AccessToken
+}
+
+// SetBorrowedAccessToken 设置/更新借用令牌（返回是否发生变化）。空串等价清除。
+// 仅供 Shift 借用扫描器调用；不写盘、不触碰 RefreshToken/ExpiresAt。
+func (a *Auth) SetBorrowedAccessToken(at string) bool {
+	if a == nil {
+		return false
+	}
+	at = strings.TrimSpace(at)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.borrowedAT == at {
+		return false
+	}
+	a.borrowedAT = at
+	return true
+}
+
+// ClearBorrowedAccessToken 清除借用令牌，回退到本账号自有 AT。
+func (a *Auth) ClearBorrowedAccessToken() bool {
+	return a.SetBorrowedAccessToken("")
+}
+
+// BorrowedAccessTokenValue 只读查询当前借用令牌；空 = 未借用。
+func (a *Auth) BorrowedAccessTokenValue() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.borrowedAT
 }
 
 // DomainValue 加锁读取 Domain（同 AccessTokenValue：RefreshToken 在锁内改写它）。
