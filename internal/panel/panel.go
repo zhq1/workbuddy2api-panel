@@ -68,10 +68,13 @@ type Config struct {
 	ShiftBorrowAccounts func() []map[string]any
 	// ShiftBorrowAdd 把勾选 uid 挂进面板池（借用槽位，不复制任何令牌）；nil 时接口 501。
 	ShiftBorrowAdd func(uids []string) map[string]any
-	APIKey         string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode      string // "upstash" / "noop"，仅观测透出
-	Version        string // 面板版本号（展示用）
-	Updater        *updater.Manager
+	// ShiftBorrowRemove 把 uid 从 Shift 借用槽位清单移除（仅面板 data 清单，不碰 Shift 目录）；
+	// 账号从账户池移除时必须调用，否则扫描器会按残留清单把该号重新加回池。nil = 未装配，跳过。
+	ShiftBorrowRemove func(uid string) map[string]any
+	APIKey            string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode         string // "upstash" / "noop"，仅观测透出
+	Version           string // 面板版本号（展示用）
+	Updater           *updater.Manager
 
 	// PollIntervalSec 前端自动刷新间隔（秒）。0 = 用前端缺省值。
 	// 面板每轮刷新会重建若干表格并打一批接口；账号多、或只是开着面板当监控用
@@ -1534,7 +1537,8 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	p.reloadMu.Lock()
 	defer p.reloadMu.Unlock()
 	uid := r.PathValue("uid")
-	if p.cfg.Pool.AuthByUID(uid) == nil {
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
@@ -1544,7 +1548,22 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a := p.cfg.Pool.Remove(uid)
+	// Shift 借用槽位：先把 uid 从借用清单摘掉，否则扫描器每轮按清单 ensureVirtualAccounts
+	// 会把它重新加回池（表现：点「移除」后账号几秒后又出现）。只改面板自己的 data 清单，
+	// 不触碰 Shift 目录里的任何凭据文件。
+	shiftRemoved := false
+	if p.cfg.ShiftBorrowRemove != nil {
+		res := p.cfg.ShiftBorrowRemove(uid)
+		if res != nil {
+			if errMsg, bad := res["error"].(string); bad && errMsg != "" {
+				log.Printf("panel: remove uid=%s（Shift 借用清单同步失败: %s）", uid, errMsg)
+			}
+			if ok, _ := res["removed"].(bool); ok {
+				shiftRemoved = true
+			}
+		}
+	}
+	a = p.cfg.Pool.Remove(uid)
 	if a == nil {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
@@ -1557,10 +1576,11 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 		log.Printf("panel: remove uid=%s（凭据清理错误: %v）", uid, cleanErrs)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "removed": removed, "cleanup_errors": cleanErrs,
+			"shift_borrow_removed": shiftRemoved,
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed, "shift_borrow_removed": shiftRemoved})
 }
 
 // ---------------------------------------------------------------------------

@@ -112,7 +112,7 @@ func TestAppJSRestoreDefaultsControl(t *testing.T) {
 }
 
 // 覆盖矩阵 UI-SB-03：Shift 模块在账户池页、配置页无该模块、控件归属 cfgForm。
-// 编号 UI-SB-03 | 场景 页面结构 | 输入 index.html | 预期 标题仅出现在 view-accounts 段、7 控件带 form=cfgForm |
+// 编号 UI-SB-03 | 场景 页面结构 | 输入 index.html | 预期 标题仅出现在 view-accounts 段、8 控件带 form=cfgForm |
 // 实际 Go 字符串断言 | 覆盖目标 UI 迁移完整性
 func TestShiftModuleMovedToAccountsView(t *testing.T) {
 	html, err := os.ReadFile("index.html")
@@ -145,6 +145,7 @@ func TestShiftModuleMovedToAccountsView(t *testing.T) {
 		"shift_borrow_enabled", "shift_borrow_shift_dir", "shift_borrow_accounts_file",
 		"shift_borrow_owner_file", "shift_borrow_links_file",
 		"shift_borrow_scan_interval_seconds", "shift_borrow_freeze_on_official_owner",
+		"shift_borrow_align_client_identity",
 	} {
 		if !strings.Contains(accountsView, `name="`+name+`" form="cfgForm"`) {
 			t.Fatalf("账户池页控件 %s 未带 form=cfgForm", name)

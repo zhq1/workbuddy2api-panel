@@ -253,6 +253,12 @@ func main() {
 	// 用 Dispatchable 而非 CanTouch：借用号必须允许网关推理与目录拉取出站，
 	// ShiftBorrowOnly 仅用于面板/后台写任务拦截（CanTouch）。
 	up.AllowDispatch = p.Dispatchable
+	// 借用号出站身份对齐 Shift（macOS 形态）：必须「启用借用」与「对齐开关」同时打开；
+	// 借用总开关关闭时恒 false，出站请求头与引入本功能前完全一致。
+	up.ShiftBorrowAlign = cfg.Pool.ShiftBorrow.Enabled && cfg.Pool.ShiftBorrow.AlignClientIdentity
+	if up.ShiftBorrowAlign {
+		log.Printf("Shift 借用指纹对齐已启用：借用号出站使用 macOS 形态（X-Client-Platform=macos / macOS UA / 不注入全局 X-Device-Token）")
+	}
 
 	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡
 	// 「此刻在用」，解冻后上一代 RT 仍会撞 family revoke；这一层零 RT 请求。
@@ -685,6 +691,7 @@ func main() {
 		// 添加账号弹窗的 Shift 扫描标签：脱敏清单 + 勾选入池（借用槽位，不复制令牌）。
 		ShiftBorrowAccounts: func() []map[string]any { return shiftBorrow.Accounts() },
 		ShiftBorrowAdd:      func(uids []string) map[string]any { return shiftBorrow.AddVirtualAccounts(uids) },
+		ShiftBorrowRemove:   func(uid string) map[string]any { return shiftBorrow.RemoveVirtualAccount(uid) },
 		// 预设默认值（只读）：与 FillMissingConfigKeys 同一口径，供面板「恢复默认值」按钮回填。
 		LoadDefaults: func() map[string]any {
 			m, err := defaultConfigMap()
@@ -1484,6 +1491,7 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("pool.shift_borrow.links_file", current.Pool.ShiftBorrow.LinksFile, next.Pool.ShiftBorrow.LinksFile)
 	changed("pool.shift_borrow.scan_interval_seconds", current.Pool.ShiftBorrow.ScanIntervalSeconds, next.Pool.ShiftBorrow.ScanIntervalSeconds)
 	changed("pool.shift_borrow.freeze_on_official_owner", current.Pool.ShiftBorrow.FreezeOnOfficialOwner, next.Pool.ShiftBorrow.FreezeOnOfficialOwner)
+	changed("pool.shift_borrow.align_client_identity", current.Pool.ShiftBorrow.AlignClientIdentity, next.Pool.ShiftBorrow.AlignClientIdentity)
 	// 主动配额扫描开关只在启动装配期读（建/销毁状态机与扫描循环），面板改完必须重启。
 	// 周期/条数/阈值是热生效的，不列进来。不列这一项的表现是：面板说「已保存并立即生效」，
 	// 实际扫描没起、也没有任何提示。

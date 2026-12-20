@@ -32,6 +32,9 @@ func TestShiftBorrowConfigDefaultsAndValidation(t *testing.T) {
 	if !cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner {
 		t.Fatal("freeze on official owner must default on")
 	}
+	if !cfg.Pool.ShiftBorrow.AlignClientIdentity {
+		t.Fatal("align client identity must default on")
+	}
 
 	off, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false}}}`))
 	if err != nil {
@@ -56,7 +59,7 @@ func TestShiftBorrowFieldsRequireRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false,"shift_dir":"/tmp/s","accounts_file":"/tmp/a.json","owner_file":"/tmp/o.json","links_file":"/tmp/l.json","scan_interval_seconds":60,"freeze_on_official_owner":false}}}`))
+	next, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false,"shift_dir":"/tmp/s","accounts_file":"/tmp/a.json","owner_file":"/tmp/o.json","links_file":"/tmp/l.json","scan_interval_seconds":60,"freeze_on_official_owner":false,"align_client_identity":false}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +72,7 @@ func TestShiftBorrowFieldsRequireRestart(t *testing.T) {
 		"pool.shift_borrow.links_file",
 		"pool.shift_borrow.scan_interval_seconds",
 		"pool.shift_borrow.freeze_on_official_owner",
+		"pool.shift_borrow.align_client_identity",
 	} {
 		if !containsString(fields, want) {
 			t.Errorf("missing restart field %q in %v", want, fields)
@@ -912,5 +916,66 @@ func TestShiftBorrowEvidenceMissingOrBroken(t *testing.T) {
 	b.scanOnce()
 	if !b.IsBorrowed("u1") || a.AccessTokenValue() != "at-ok" {
 		t.Fatalf("broken/missing evidence must not block borrow: borrowed=%v at=%q", b.IsBorrowed("u1"), a.AccessTokenValue())
+	}
+}
+
+// 覆盖矩阵 SB-VIRT-03：面板移除借用槽位 → 清单删 uid、内存借用态清除、扫描不再加回、
+// Shift 目录零改动。修复「移除=删 Shift 凭据」误判的真实根因（移除不删清单被扫描器复活）。
+// 编号 SB-VIRT-03 | 场景 移除借用槽位防复活与幂等 | 输入 入池 u2 → RemoveVirtualAccount(u2)
+// → 模拟面板 Pool.Remove → scanOnce → 再次 RemoveVirtualAccount |
+// 预期 removed=true→false、清单不含 u2、池内无 u2、accounts.json 字节不变 |
+// 实际 磁盘+内存断言 | 覆盖目标 面板移除闭环 + Shift 只读保证
+func TestShiftRemoveVirtualAccountNoResurrect(t *testing.T) {
+	b, p, _, dir := newBorrowTestRig(t)
+	accPath := filepath.Join(dir, "accounts.json")
+	accRaw := `[{"uid":"u2","id":"aid-2","nickname":"槽位二","domain":"www.codebuddy.cn","access_token":"AT2"}]`
+	if err := os.WriteFile(accPath, []byte(accRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := b.AddVirtualAccounts([]string{"u2"}); res["ok"] != true || res["added"] != 1 {
+		t.Fatalf("setup add = %+v", res)
+	}
+	if !b.IsBorrowed("u2") || p.AuthByUID("u2") == nil {
+		t.Fatal("setup: u2 should be borrowed slot")
+	}
+
+	res := b.RemoveVirtualAccount("u2")
+	if res["ok"] != true || res["removed"] != true {
+		t.Fatalf("remove result = %+v", res)
+	}
+	if b.loadManifest()["u2"] {
+		t.Fatal("manifest still contains u2 after remove")
+	}
+	if a := p.AuthByUID("u2"); a != nil {
+		if a.BorrowedAccessTokenValue() != "" {
+			t.Fatalf("borrowed AT not cleared: %q", a.BorrowedAccessTokenValue())
+		}
+	}
+	if p.ShiftHeld("u2") || b.IsBorrowed("u2") {
+		t.Fatal("borrow/hold flags not cleared")
+	}
+
+	// 面板随后 Pool.Remove；扫描器不得按旧清单把槽位加回。
+	p.Remove("u2")
+	b.scanOnce()
+	if p.AuthByUID("u2") != nil {
+		t.Fatal("removed slot resurrected by scanner")
+	}
+
+	// 幂等：已不在清单时返回 removed=false 且不动池。
+	if res = b.RemoveVirtualAccount("u2"); res["ok"] != true || res["removed"] != false {
+		t.Fatalf("second remove = %+v", res)
+	}
+	// Shift 目录只读：accounts.json 字节不变，清单文件在面板数据目录。
+	after, err := os.ReadFile(accPath)
+	if err != nil || string(after) != accRaw {
+		t.Fatalf("Shift accounts.json was modified: %q err=%v", after, err)
+	}
+	if strings.HasPrefix(b.manifestPath(), dir+string(os.PathSeparator)) {
+		// manifestPath 与 state.json 同目录，rig 里 state.json 也在 dir；这里只确认
+		// 写的是面板数据文件而不是 Shift 目录的 accounts.json。
+		if filepath.Base(b.manifestPath()) == "accounts.json" {
+			t.Fatalf("manifest path collides with Shift accounts.json: %s", b.manifestPath())
+		}
 	}
 }

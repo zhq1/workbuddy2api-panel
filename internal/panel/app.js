@@ -2906,6 +2906,7 @@ const CFG_MAP = {
   shift_borrow_links_file: ['pool', 'shift_borrow', 'links_file'],
   shift_borrow_scan_interval_seconds: ['pool', 'shift_borrow', 'scan_interval_seconds'],
   shift_borrow_freeze_on_official_owner: ['pool', 'shift_borrow', 'freeze_on_official_owner'],
+  shift_borrow_align_client_identity: ['pool', 'shift_borrow', 'align_client_identity'],
   // 主动额度扫描（真计费）：开关与模型白名单要重启，周期/条数/阈值热生效。
   quota_scan_enabled: ['pool', 'quota_scan_enabled'],
   quota_scan_interval_minutes: ['pool', 'quota_scan_interval_minutes'],
@@ -2975,6 +2976,7 @@ const SHIFT_CFG_NAMES = [
   'shift_borrow_enabled', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file',
   'shift_borrow_owner_file', 'shift_borrow_links_file',
   'shift_borrow_scan_interval_seconds', 'shift_borrow_freeze_on_official_owner',
+  'shift_borrow_align_client_identity',
 ];
 
 // 把预设默认值写进表单（只改 DOM，不写盘）；返回回填字段数。
