@@ -442,6 +442,9 @@ func TestShiftAccountsViewRedactedAndEnriched(t *testing.T) {
 	if byUID["u2"]["in_pool"] != false {
 		t.Fatalf("u2 should not be in pool: %+v", byUID["u2"])
 	}
+	if byUID["u2"]["credits"] != nil || byUID["u2"]["credits_total"] != nil {
+		t.Fatalf("unpooled account credits must be null, not 0: %+v", byUID["u2"])
+	}
 }
 
 // 覆盖矩阵 SB-VIRT-01：勾选入池只写 uid 清单，取消勾选移除槽位，重启可恢复。
