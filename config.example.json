@@ -44,13 +44,25 @@
     "soft_rate_max": "2h"
   },
   "schedule": {
-    "checkin_hours": [9, 21],
-    "travel_hours": [9, 21],
-    "activity_hours": [10],
+    "checkin_hours": [
+      9,
+      21
+    ],
+    "travel_hours": [
+      9,
+      21
+    ],
+    "activity_hours": [
+      10
+    ],
     "web_activity_enabled": false,
-    "keepalive_hours": [22],
+    "keepalive_hours": [
+      22
+    ],
     "keepalive_refresh_window": "720h",
-    "growth_hours": [11],
+    "growth_hours": [
+      11
+    ],
     "checkin_enabled": true,
     "travel_enabled": true,
     "activity_enabled": true,
@@ -196,7 +208,7 @@
       "auth_file": "",
       "proc_match": ""
     },
-    "_comment_shift_borrow": "账户池『Shift 凭据只读借用』（默认开启，改完需重启）：同一账号不要让两个程序各自刷新令牌。开启后面板只读 Shift 的 accounts.json，按 uid 借用当前 access_token 发请求；面板不持有可刷新凭据，借用号的 refresh 请求恒为 0，借来的令牌绝不写进 auths/ 或 Shift 目录。Shift 找不到该 uid 时回退面板自有 auths/ 账号（原有添加账号流程不变）。enabled=false 完全关闭、回到旧模式。shift_dir 留空按平台默认 ~/.workbuddy-shift；accounts_file/owner_file/links_file 留空用 <shift_dir> 下默认文件名（分别存 AT/uid、owner 归属、accountId→uid 映射）。scan_interval_seconds 默认 30（合法 5~3600），是全量评估周期；另有 5 秒 stat 探测（只比对 mtime/size，内容未变不读盘）与内存态到期判定（令牌在 expiresAt 到期前 30 秒即停借回退），全程零上游请求；Shift 续期后新 AT 数秒内跟上。freeze_on_official_owner 默认 true：owner=official_client 时冻结该号全部上游操作（与 desktop_detect 同效果），关闭后只借用不冻结。",
+    "_comment_shift_borrow": "账户池『Shift 凭据只读借用』（默认开启，改完需重启）：同一账号不要让两个程序各自刷新令牌。开启后面板只读 Shift 的 accounts.json，按 uid 借用当前 access_token 发请求；面板不持有可刷新凭据，借用号的 refresh 请求恒为 0，借来的令牌绝不写进 auths/ 或 Shift 目录。Shift 找不到该 uid 时回退面板自有 auths/ 账号（原有添加账号流程不变）。enabled=false 完全关闭、回到旧模式。shift_dir 留空按平台默认 ~/.workbuddy-shift；accounts_file/owner_file/links_file 留空用 <shift_dir> 下默认文件名（分别存 AT/uid、owner 归属、accountId→uid 映射）。scan_interval_seconds 默认 30（合法 5~3600），是全量评估周期；另有 5 秒 stat 探测（只比对 mtime/size，内容未变不读盘）与内存态到期判定（令牌在 expiresAt 到期前 30 秒即停借回退），全程零上游请求；Shift 续期后新 AT 数秒内跟上。freeze_on_official_owner 默认 true：owner=official_client 时冻结该号全部上游操作（与 desktop_detect 同效果），关闭后只借用不冻结。 align_client_identity/align_auto_sync 默认 true（仅启用借用时生效）：借用号出站对齐 Shift；自动同步会从本地 Shift 安装与源码仓库更新 UA/rustls 档案。shift_app_path/align_sync_base_url 可选覆盖本地安装路径/源码 raw 地址（留空自动探测/GitHub raw main）。",
     "shift_borrow": {
       "enabled": true,
       "shift_dir": "",
@@ -204,7 +216,11 @@
       "owner_file": "",
       "links_file": "",
       "scan_interval_seconds": 30,
-      "freeze_on_official_owner": true
+      "freeze_on_official_owner": true,
+      "align_client_identity": true,
+      "align_auto_sync": true,
+      "shift_app_path": "",
+      "align_sync_base_url": ""
     }
   },
   "session_sticky": {
@@ -219,8 +235,14 @@
     "audit_enabled": false,
     "audit_file": "./data/admin_audit.log"
   },
-  "metrics": { "enabled": false },
-  "budget": { "daily_credit_limit": 0, "burst_credit_limit": 0, "cache_low_rate": 0 },
+  "metrics": {
+    "enabled": false
+  },
+  "budget": {
+    "daily_credit_limit": 0,
+    "burst_credit_limit": 0,
+    "cache_low_rate": 0
+  },
   "alerting": {
     "_comment": "pool_pct_threshold：额度池使用率告警阈值（model_limits 页 pool.pct，0.9 = 90%），0 = 关闭（pct 是推算额度，可能长时间 > 1，开前先看文案里的受限账号数）；pool_pct_models：逗号分隔模型全名（如 cn:deepseek-v4.1-flash），空 = 全部。飞书 / Lark 群机器人 webhook 自动转 text 消息格式。",
     "enabled": false,

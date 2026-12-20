@@ -229,7 +229,7 @@ func (c *Client) dropClientIdentityHeaders(req *http.Request) {
 // 官方无任何 UA 随机化，故默认确定性。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	ver := c.clientVersion(a)
 	return "WorkBuddy/" + ver + " " + uaBrandFor(a) + "/" + ver + " CLI/" + c.cliVersion(a)
@@ -274,7 +274,7 @@ func (c *Client) defaultWorkBuddyUA() string {
 // 根本不存在这两个串，属于最显眼的非官方指纹。
 func (c *Client) v3ProbeUA(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	ver := c.clientVersion(a)
 	brand := uaBrandFor(a)
@@ -288,7 +288,7 @@ func (c *Client) v3ProbeUA(a *auth.Auth) string {
 // 2026-10-30 实测国内 5.9.3 两族返回完全相同，global 侧两路本来就同串。
 func (c *Client) v3ProbeUALite(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	return "WorkBuddy/" + c.clientVersion(a) + " CLI/" + c.cliVersion(a)
 }
@@ -310,7 +310,7 @@ func (c *Client) v3ProbeUALite(a *auth.Auth) string {
 // global 的 RPC 请求也发 `WorkBuddy/…` 首段，与真机不符。
 func (c *Client) rpcUAFor(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
@@ -326,7 +326,7 @@ func (c *Client) rpcUAFor(a *auth.Auth) string {
 // 未配则走官方桌面端默认形态（global 换 `WorkBuddy AI` 平台段）。
 func (c *Client) userAgent(a *auth.Auth) string {
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
@@ -348,7 +348,7 @@ func (c *Client) billingUA(a *auth.Auth) string {
 		return ""
 	}
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	if c.attributionClientName() == "SaaS" {
 		return ""
@@ -377,7 +377,7 @@ func (c *Client) checkinUA(a *auth.Auth) string {
 	// Shift 借用对齐号：整串逐字节使用 Shift 桌面端 UA（macOS + Chrome/152.0.0.0），
 	// 不再拼接 WorkBuddy Electron 版本段——借用 AT 属于 Shift 会话，不是 WorkBuddy 桌面端。
 	if c.shiftBorrowAligned(a) {
-		return ShiftUA
+		return CurrentShiftUA()
 	}
 	if c.attributionClientName() == "SaaS" {
 		return ""
@@ -1126,7 +1126,7 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 		req.Header.Set("Accept-Language", lang)
 	}
 	if c != nil && c.shiftBorrowAligned(a) {
-		req.Header.Set("User-Agent", ShiftUA)
+		req.Header.Set("User-Agent", CurrentShiftUA())
 	} else if c != nil && c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	} else if ua := c.checkinUA(a); ua != "" && isCheckinPath(req.URL.Path) {

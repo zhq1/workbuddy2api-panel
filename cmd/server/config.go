@@ -796,6 +796,18 @@ type Config struct {
 			// Windows 桌面端的 Turing token，不属于 Shift 这枚令牌的会话）。
 			// 目的：同一枚 AT 被上游看到时客户端形态一致，降低被判定「多处/异常客户端使用」的风控概率。
 			AlignClientIdentity bool `json:"align_client_identity"`
+			// AlignAutoSync 自动跟随 Shift 版本更新对齐档案，缺省 true。
+			// 仅 Enabled && AlignClientIdentity && AlignAutoSync 同时为 true 时启动同步协程：
+			// 启动时 + 本地 Shift 安装变化时 + 每 6 小时，从本地安装包与源码仓库提取
+			// UA / 应用版本 / rustls 版本并更新运行期档案（只影响借用对齐号，不写 Shift 目录）。
+			// 关闭后始终使用内置 0.10.8 基线；改后需重启。
+			AlignAutoSync bool `json:"align_auto_sync"`
+			// ShiftAppPath 可选：Shift 安装目录或可执行文件；留空按平台默认位置探测
+			// （macOS /Applications/WorkBuddy Shift.app、Windows %LOCALAPPDATA%\Programs 等）。
+			ShiftAppPath string `json:"shift_app_path"`
+			// AlignSyncBaseURL 可选：Shift 源码 raw 根地址（可换镜像）；留空用内置 GitHub raw main。
+			// 需要能以 <地址>/Cargo.toml、<地址>/Cargo.lock、<地址>/crates/wb-shift-core/src/modules/config/http.rs 访问。
+			AlignSyncBaseURL string `json:"align_sync_base_url"`
 		} `json:"shift_borrow"`
 	} `json:"pool"`
 
@@ -1210,6 +1222,10 @@ func Default() *Config {
 	c.Pool.ShiftBorrow.FreezeOnOfficialOwner = true
 	// 借用号出站身份对齐 Shift（macos）：只在 Enabled 打开时生效（main 里做与门）。
 	c.Pool.ShiftBorrow.AlignClientIdentity = true
+	// 自动跟随 Shift 版本升级（本地安装 + 源码仓库）更新对齐档案，缺省开启。
+	c.Pool.ShiftBorrow.AlignAutoSync = true
+	c.Pool.ShiftBorrow.ShiftAppPath = ""
+	c.Pool.ShiftBorrow.AlignSyncBaseURL = ""
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"

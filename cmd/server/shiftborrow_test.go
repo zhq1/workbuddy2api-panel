@@ -35,6 +35,12 @@ func TestShiftBorrowConfigDefaultsAndValidation(t *testing.T) {
 	if !cfg.Pool.ShiftBorrow.AlignClientIdentity {
 		t.Fatal("align client identity must default on")
 	}
+	if !cfg.Pool.ShiftBorrow.AlignAutoSync {
+		t.Fatal("align auto sync must default on")
+	}
+	if cfg.Pool.ShiftBorrow.ShiftAppPath != "" || cfg.Pool.ShiftBorrow.AlignSyncBaseURL != "" {
+		t.Fatalf("sync override defaults must be empty: %q / %q", cfg.Pool.ShiftBorrow.ShiftAppPath, cfg.Pool.ShiftBorrow.AlignSyncBaseURL)
+	}
 
 	off, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false}}}`))
 	if err != nil {
@@ -59,7 +65,7 @@ func TestShiftBorrowFieldsRequireRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false,"shift_dir":"/tmp/s","accounts_file":"/tmp/a.json","owner_file":"/tmp/o.json","links_file":"/tmp/l.json","scan_interval_seconds":60,"freeze_on_official_owner":false,"align_client_identity":false}}}`))
+	next, err := ParseConfig([]byte(`{"pool":{"shift_borrow":{"enabled":false,"shift_dir":"/tmp/s","accounts_file":"/tmp/a.json","owner_file":"/tmp/o.json","links_file":"/tmp/l.json","scan_interval_seconds":60,"freeze_on_official_owner":false,"align_client_identity":false,"align_auto_sync":false,"shift_app_path":"/tmp/Shift.app","align_sync_base_url":"https://mirror.example/shift/main"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +79,9 @@ func TestShiftBorrowFieldsRequireRestart(t *testing.T) {
 		"pool.shift_borrow.scan_interval_seconds",
 		"pool.shift_borrow.freeze_on_official_owner",
 		"pool.shift_borrow.align_client_identity",
+		"pool.shift_borrow.align_auto_sync",
+		"pool.shift_borrow.shift_app_path",
+		"pool.shift_borrow.align_sync_base_url",
 	} {
 		if !containsString(fields, want) {
 			t.Errorf("missing restart field %q in %v", want, fields)
