@@ -204,7 +204,9 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			errTotal = int64(s.ErrCount)
 		}
 		e := &entry{
-			a:                        &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
+			// placeholder，Add 时会换成完整凭证；Shift 借用槽位标记必须随 state 恢复：
+			// 否则启动 SyncToDir/热重载会把槽位当普通账号剔除，账号挂的规则/分组/暂停全丢。
+			a:                        &auth.Auth{UID: uid, ShiftBorrowVirtual: s.ShiftBorrowVirtual},
 			credits:                  s.Credits,
 			creditsRemainder:         s.CreditsRemainder,
 			creditsTotal:             s.CreditsTotal,
@@ -450,6 +452,9 @@ func stateOf(e *entry, now time.Time) stateAccount {
 		CreditsEarliestRemaining: e.creditsEarliestRemaining,
 		CreditsExpiryBuckets:     append([]ExpiryBucket(nil), e.expiryBuckets...),
 		ModelRules:               append([]string(nil), e.ruleIDs...),
+		// Shift 借用槽位标记：不落盘的旧实现在重启后被 SyncToDir 当普通账号删除，
+		// 再由借用扫描器重建出空条目（规则引用清零）。属于持久语义，随账号状态保存。
+		ShiftBorrowVirtual: e.a != nil && e.a.ShiftBorrowVirtual,
 	}
 	// 日预算计数：只落当天的数（跨天不落，重启时同口径丢弃）。
 	if e.dailyDay == cst.Day(now) && e.dailySpent > 0 {

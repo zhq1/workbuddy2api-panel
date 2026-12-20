@@ -721,20 +721,33 @@ func (p *Pool) AuthFor(uid string) *auth.Auth {
 
 // SyncToDir 用最新扫描结果对齐池：新账号加入、消失的账号剔除（状态保留）。
 // 剔除结果持久化回 state.json，避免已删账号在下次启动时被 load() 复活。
+//
+// 两类账号不参与「按目录剔除」：
+//   - 目录一个账号文件都没有而池非空：典型是 auths 未挂载或全部账号来自 Shift
+//     借用槽位（auths 天生为空）。整池剔除会连 state.json 里的规则引用/分组/
+//     暂停一起抹掉，与热重载护栏 6（panel/reload.go）同口径，本轮不删。
+//   - Shift 借用槽位：没有 auth 文件是设计如此，由借用清单管理，不由目录对齐删除。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(auths) == 0 && len(p.byUID) > 0 {
+		return
+	}
 	seen := make(map[string]bool, len(auths))
 	for _, a := range auths {
 		seen[a.UID] = true
 		p.upsertLocked(a)
 	}
 	changed := false
-	for uid := range p.byUID {
-		if !seen[uid] {
-			delete(p.byUID, uid)
-			changed = true
+	for uid, e := range p.byUID {
+		if seen[uid] {
+			continue
 		}
+		if e.a != nil && e.a.ShiftBorrowVirtual {
+			continue // 借用槽位：不在 auths 目录里是常态，由 ensureVirtualAccounts 管理
+		}
+		delete(p.byUID, uid)
+		changed = true
 	}
 	if changed && !p.saveLocked() {
 		p.dirty.Store(true) // 剔除结果没落盘：交给 flusher 重试，否则已删账号下次启动复活
@@ -800,7 +813,21 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
+		oldRealm, oldVirtual := "", false
+		if e.a != nil {
+			oldRealm, oldVirtual = e.a.Realm(), e.a.ShiftBorrowVirtual
+		}
 		e.a = a // 保留 credits/cooling 状态
+		if oldVirtual != a.ShiftBorrowVirtual {
+			// 槽位标记变了（如 state 恢复的旧数据未带标记、借用扫描器补标）：落盘，
+			// 否则下次启动 SyncToDir/热重载仍把它当普通账号误删。
+			p.dirty.Store(true)
+		}
+		if oldRealm != a.Realm() {
+			// 域变了（占位凭证 → 带 Domain 的完整凭证）：规则展开依赖 realm，
+			// 必须重算，否则跨域白名单仍按空 realm 展开。
+			p.recomputeRulesLocked()
+		}
 		return
 	}
 	if e, ok := p.parked[a.UID]; ok {
@@ -812,6 +839,11 @@ func (p *Pool) upsertLocked(a *auth.Auth) {
 		return
 	}
 	p.byUID[a.UID] = &entry{a: a}
+	if a.ShiftBorrowVirtual {
+		// 借用槽位只存在于 state.json（没有 auth 文件），必须尽快落盘；普通账号
+		// 保持「Add 不置 dirty」的既有语义（下一条状态变更统一落盘）。
+		p.dirty.Store(true)
+	}
 }
 
 // maxParked 暂存条目上限：外部脚本反复轮换大批账号时不让内存无界增长；满了就不再暂存（照旧删）。

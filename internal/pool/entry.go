@@ -732,6 +732,10 @@ type stateAccount struct {
 	HoldReason       string    `json:"hold_reason,omitempty"`
 	Group            string    `json:"group,omitempty"`
 	Remark           string    `json:"remark,omitempty"`
+	// ShiftBorrowVirtual 该号是 Shift 借用槽位（无本地 auth 文件、由借用清单管理）。
+	// 必须持久化：否则重启后启动 SyncToDir/热重载会把它当已删除的普通账号剔除，
+	// 借用扫描器再重建出空条目，账号挂的模型规则/分组/暂停全部丢失。
+	ShiftBorrowVirtual bool `json:"shift_borrow_virtual,omitempty"`
 	// ModelRules 该账号挂的模型规则 id（持久化；规则本体在 stateFile.ModelRules）。
 	ModelRules   []string  `json:"model_rules,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
