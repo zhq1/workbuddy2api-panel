@@ -61,10 +61,13 @@ type Config struct {
 	// ShiftBorrowStats 只读返回 Shift 凭据借用策略的运行快照；nil 时接口返回 501。
 	// main 注入 shiftBorrower.Stats，不写盘、不触发上游请求。
 	ShiftBorrowStats func() map[string]any
-	APIKey           string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode        string // "upstash" / "noop"，仅观测透出
-	Version          string // 面板版本号（展示用）
-	Updater          *updater.Manager
+	// ShiftBorrowRescan 立即触发一轮借用扫描并返回最新快照；nil 时接口返回 501。
+	// 只重读本地 JSON（只读），不发任何上游请求、不写 Shift 目录。
+	ShiftBorrowRescan func() map[string]any
+	APIKey            string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode         string // "upstash" / "noop"，仅观测透出
+	Version           string // 面板版本号（展示用）
+	Updater           *updater.Manager
 
 	// PollIntervalSec 前端自动刷新间隔（秒）。0 = 用前端缺省值。
 	// 面板每轮刷新会重建若干表格并打一批接口；账号多、或只是开着面板当监控用
@@ -431,6 +434,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/config/defaults", p.getConfigDefaults)
 	// Shift 凭据借用运行快照（只读）：借用/冻结/回退数量与最近扫描时间。
 	p.mux.HandleFunc("GET /panel/api/shift_borrow", p.shiftBorrowStatus)
+	// Shift 凭据借用：立即重扫本地 JSON（只读，零上游请求），返回最新快照。
+	p.mux.HandleFunc("POST /panel/api/shift_borrow/scan", p.shiftBorrowRescan)
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)

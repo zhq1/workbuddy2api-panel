@@ -1933,6 +1933,11 @@ func TestConfigFormMatchesCFGMap(t *testing.T) {
 	for _, m := range regexp.MustCompile(`name="([a-z_0-9]+)"`).FindAllStringSubmatch(f, -1) {
 		names[m[1]] = true
 	}
+	// HTML5 允许表单控件放在 form 外，用 form="cfgForm" 关联（如账户池页的 Shift 模块）。
+	// 这类控件同样进入 form.elements，collectConfig/loadConfig 能取到，测试也必须认。
+	for _, m := range regexp.MustCompile(`name="([a-z_0-9]+)"\s+form="cfgForm"`).FindAllStringSubmatch(html, -1) {
+		names[m[1]] = true
+	}
 	if len(names) == 0 {
 		t.Fatal("未从配置表单解析出任何 name 字段")
 	}
