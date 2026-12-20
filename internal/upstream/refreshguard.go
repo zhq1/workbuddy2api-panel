@@ -22,6 +22,9 @@ var (
 	ErrRefreshGenerationMismatch = fmt.Errorf("%w: token generation mismatch", ErrRefreshBlocked)
 	// ErrRefreshRevoked 该号已被上游标记 revoke，重登并接回前永久停刷。
 	ErrRefreshRevoked = fmt.Errorf("%w: upstream revoked token family", ErrRefreshBlocked)
+	// ErrRefreshBorrowed 该号正借用 Shift 访问令牌：面板不持有可刷新凭据，
+	// 刷新请求恒为 0（不是账号故障，调用方按「用现有 AT 继续」处理）。
+	ErrRefreshBorrowed = fmt.Errorf("%w: borrowed Shift credentials (refresh disabled)", ErrRefreshBlocked)
 )
 
 // RefreshRevokeInfo 从 refresh 错误里识别真实 revoke。

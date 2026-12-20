@@ -58,6 +58,9 @@ type Config struct {
 	// ReattachShiftDir 重登后 profile 代次接回目录（Shift 配置目录）。
 	// 空 = 未配置，接回接口返回 400；main 注入 cfg.Pool.RefreshOwnerGate.ShiftDir 的默认值。
 	ReattachShiftDir string
+	// ShiftBorrowStats 只读返回 Shift 凭据借用策略的运行快照；nil 时接口返回 501。
+	// main 注入 shiftBorrower.Stats，不写盘、不触发上游请求。
+	ShiftBorrowStats func() map[string]any
 	APIKey           string // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
 	RedisMode        string // "upstash" / "noop"，仅观测透出
 	Version          string // 面板版本号（展示用）
@@ -421,6 +424,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
+	// Shift 凭据借用运行快照（只读）：借用/冻结/回退数量与最近扫描时间。
+	p.mux.HandleFunc("GET /panel/api/shift_borrow", p.shiftBorrowStatus)
 	// 客户端接入：只生成「路径 + 片段」，不写盘（面板可能在容器里，碰不到客户端机器）。
 	p.mux.HandleFunc("GET /panel/api/agent_config", p.agentConfig)
 	p.mux.HandleFunc("POST /panel/api/model_hidden", p.setModelHidden)

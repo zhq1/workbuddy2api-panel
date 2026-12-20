@@ -15,12 +15,35 @@ func (p *Pool) SetHoldReady(ready bool) { p.holdReady.Store(ready) }
 // HoldReady 报告首轮官方客户端检测是否已完成。false 时所有主动操作必须停手。
 func (p *Pool) HoldReady() bool { return p.holdReady.Load() }
 
-// Held 报告该 uid 是否被任一冻结来源占用（人工标记 ∪ 客户端登录自动检测）。
+// Held 报告该 uid 是否被任一冻结来源占用（人工标记 ∪ 客户端登录自动检测 ∪ Shift 归属冻结）。
 func (p *Pool) Held(uid string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if e, ok := p.byUID[uid]; ok {
-		return e.officialHeld || e.desktopHeld
+		return e.officialHeld || e.desktopHeld || e.shiftHeld
+	}
+	return false
+}
+
+// SetShiftHeld 由 Shift 借用扫描器置位/清除「Shift 归属官方客户端」冻结。
+// 与 desktopHeld 同为纯内存态，不落盘、不标脏；幂等。
+func (p *Pool) SetShiftHeld(uid string, held bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.shiftHeld == held {
+		return false
+	}
+	e.shiftHeld = held
+	return true
+}
+
+// ShiftHeld 报告该 uid 是否因 Shift 归属官方客户端被冻结。
+func (p *Pool) ShiftHeld(uid string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if e, ok := p.byUID[uid]; ok {
+		return e.shiftHeld
 	}
 	return false
 }
