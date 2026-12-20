@@ -15,3 +15,14 @@ func (p *Panel) shiftBorrowStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, p.cfg.ShiftBorrowStats())
 }
+
+// shiftBorrowRescan POST /panel/api/shift_borrow/scan：立即触发一轮本地只读扫描。
+// 与定时扫描走同一个 scanOnce，语义一致（只读、零上游请求、不写 Shift 目录）。
+// 未注入（库调用/旧装配/策略关闭）时返回 501。
+func (p *Panel) shiftBorrowRescan(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.ShiftBorrowRescan == nil {
+		writeErr(w, http.StatusNotImplemented, "shift borrow rescan not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, p.cfg.ShiftBorrowRescan())
+}

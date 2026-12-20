@@ -1864,6 +1864,55 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         </table>
         </div>
       </div>
+
+      <!-- Shift 凭据只读借用：从配置页移来（配置页参数过多，用户要求独立成块）。
+           表单控件带 form="cfgForm"，仍归属配置表单，collectConfig/loadConfig 取值不变。 -->
+      <div class="box">
+        <header><h3>Shift 凭据只读借用（账户池）</h3><span class="grow"></span>
+          <button type="button" class="xs" id="btnShiftScan" title="立即重扫本地 Shift JSON（只读，零上游请求）">立即扫描</button>
+          <button type="button" class="xs" id="btnShiftRestoreDefaults" title="仅把本模块字段回填为程序预设备份默认值，不影响配置页其他参数">恢复本模块默认值</button>
+        </header>
+        <div class="pad">
+          <div class="hint" style="margin-bottom:8px">
+            <b>默认开启。</b>同一账号不要让两个程序各自刷新令牌：Shift 与面板各自登录后各持一套 RT，
+            任何一方用旧 RT 再刷新都会撞上游 token family 撤销，导致两端一起被踢。<br>
+            开启后：面板只读 Shift 的 <code>accounts.json</code>，按 uid 借用当前访问令牌（AT）发请求；
+            <b>面板不持有可刷新凭据，借用号的刷新请求恒为 0</b>，也不把借来的令牌写进 <code>auths/</code>。<br>
+            <b>借用只作用于面板池内已有的同名 uid 账号</b>：面板 <code>auths/</code> 里没有对应账号时，
+            Shift 里有多少凭据都借不到——请先用「添加账号」把同名号加入面板池。<br>
+            <b>令牌过期自动停借</b>：读取 Shift 的 <code>expiresAt</code>，到期（含 30 秒提前量）立即回退自有凭据。<br>
+            <b>官方客户端占用冻结会继承</b>：Shift 归属 <code>official_client</code> 的号自动冻结，账户池行有标签。<br>
+            <b>扫描为全自动</b>：启动即扫一次，之后每 5 秒检测文件变化、每轮周期全量评估，无需手动干预。
+            「立即扫描」仅用于排障时强制重扫。<b>本区块开关改完需重启生效</b>。
+          </div>
+          <div class="switch"><span class="lb">启用 Shift 凭据只读借用（默认开启）</span>
+            <input type="checkbox" name="shift_borrow_enabled" form="cfgForm">
+            <span class="hint">关闭后完全回到旧模式：不扫描、不借用、不冻结，面板按自己的 <code>auths/</code> 凭据运行。</span></div>
+          <div class="switch"><span class="lb">Shift 归属官方客户端时冻结该号</span>
+            <input type="checkbox" name="shift_borrow_freeze_on_official_owner" form="cfgForm">
+            <span class="hint">默认开启。读到 <code>credential-owner.json</code> 里 owner 为 <code>official_client</code> 时，该号退出选号并跳过全部上游操作。</span></div>
+          <div class="grid2">
+            <label class="fld"><span class="lb">Shift 配置目录覆盖</span>
+              <input name="shift_borrow_shift_dir" form="cfgForm" placeholder="留空 = ~/.workbuddy-shift">
+              <span class="hint">只读目录。留空按平台默认；可显式指向自定义 Shift 配置目录。</span></label>
+            <label class="fld"><span class="lb">扫描周期（秒）</span>
+              <input name="shift_borrow_scan_interval_seconds" form="cfgForm" type="number" min="5" max="3600" placeholder="30">
+              <span class="hint">合法 5~3600，默认 30。每轮只读几个本地 JSON（KB 级），不是上游请求。</span></label>
+          </div>
+          <div class="grid2">
+            <label class="fld"><span class="lb">账号库文件覆盖</span>
+              <input name="shift_borrow_accounts_file" form="cfgForm" placeholder="留空 = &lt;Shift 目录&gt;/accounts.json">
+              <span class="hint">只读 uid 与 access_token；refresh_token 永远不读进面板。留空用默认路径。</span></label>
+            <label class="fld"><span class="lb">归属文件 / 映射文件覆盖</span>
+              <input name="shift_borrow_owner_file" form="cfgForm" placeholder="留空 = credential-owner.json">
+              <input name="shift_borrow_links_file" form="cfgForm" placeholder="留空 = session_links.json">
+              <span class="hint">归属文件用于「官方客户端占用」冻结；映射文件只做 accountId→uid。两文件都只读，留空用默认路径。</span></label>
+          </div>
+          <div class="hint" id="shiftBorrowDiag" style="margin-top:8px">诊断：—</div>
+          <div class="hint" id="shiftBorrowStatus" style="margin-top:6px">运行状态：—</div>
+          <div class="hint" style="margin-top:6px">改完参数后到「设置」页点「保存配置」写盘；开关类改动需重启生效。</div>
+        </div>
+      </div>
     </section>
 
     <section class="view" id="view-proxies" hidden>
@@ -2701,49 +2750,8 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
           </div>
         </div>
 
-        <div class="box">
-          <header><h3>Shift 凭据只读借用（账户池）</h3></header>
-          <div class="pad">
-            <div class="hint" style="margin-bottom:8px">
-              <b>默认开启。</b>同一账号不要让两个程序各自刷新令牌：Shift 与面板各自登录后各持一套 RT，
-              任何一方用旧 RT 再刷新都会撞上游 token family 撤销，导致两端一起被踢。<br>
-              开启后：面板只读 Shift 的 <code>accounts.json</code>，按 uid 借用当前访问令牌（AT）发请求；
-              <b>面板不持有可刷新凭据，借用号的刷新请求恒为 0</b>，也不把借来的令牌写进 <code>auths/</code>。
-              Shift 找不到该 uid 时自动回退面板自有账号，原有添加账号流程不变。<br>
-              借用期间如需换令牌，请到 Shift 续期/重登，面板下一轮扫描自动跟上。<br>
-              <b>令牌过期自动停借</b>：读取 Shift 的 <code>expiresAt</code>，令牌到期（含 30 秒提前量）立即回退自有凭据，
-              绝不把过期 AT 注入请求。5 秒一次 stat 探测文件是否变化，内容没变就不读盘；到期判定走内存缓存，零磁盘 I/O。<br>
-              <b>官方客户端占用冻结会继承</b>：Shift 归属 <code>official_client</code> 的号与本机客户端检测、人工标记同为「冻结」，
-              退出选号并跳过全部上游任务，账户池账号行有对应标签。<br>
-              <b>本区块所有开关改完都要重启生效</b>（借用态与冻结态不做半更新）。
-            </div>
-            <div class="switch"><span class="lb">启用 Shift 凭据只读借用（默认开启）</span>
-              <input type="checkbox" name="shift_borrow_enabled">
-              <span class="hint">关闭后完全回到旧模式：不扫描、不借用、不冻结，面板按自己的 <code>auths/</code> 凭据运行。</span></div>
-            <div class="switch"><span class="lb">Shift 归属官方客户端时冻结该号</span>
-              <input type="checkbox" name="shift_borrow_freeze_on_official_owner">
-              <span class="hint">默认开启。读到 <code>credential-owner.json</code> 里 owner 为 <code>official_client</code> 时，该号退出选号并跳过全部上游操作（与现有客户端占用冻结同效果）。关闭后只借用、不冻结。</span></div>
-            <div class="grid2">
-              <label class="fld"><span class="lb">Shift 配置目录覆盖</span>
-                <input name="shift_borrow_shift_dir" placeholder="留空 = ~/.workbuddy-shift">
-                <span class="hint">只读目录。留空按平台默认；可显式指向自定义 Shift 配置目录。</span></label>
-              <label class="fld"><span class="lb">扫描周期（秒）</span>
-                <input name="shift_borrow_scan_interval_seconds" type="number" min="5" max="3600" placeholder="30">
-                <span class="hint">合法 5~3600，默认 30。每轮只读几个本地 JSON（KB 级），不是上游请求。Shift 续期后新 AT 在一个周期内被面板用上。</span></label>
-            </div>
-            <div class="grid2">
-              <label class="fld"><span class="lb">账号库文件覆盖</span>
-                <input name="shift_borrow_accounts_file" placeholder="留空 = &lt;Shift 目录&gt;/accounts.json">
-                <span class="hint">只读 uid 与 access_token；refresh_token 永远不读进面板。留空用默认路径。</span></label>
-              <label class="fld"><span class="lb">归属文件 / 映射文件覆盖</span>
-                <input name="shift_borrow_owner_file" placeholder="留空 = credential-owner.json">
-                <input name="shift_borrow_links_file" placeholder="留空 = session_links.json">
-                <span class="hint">归属文件用于「官方客户端占用」冻结；映射文件只做 accountId→uid。两文件都只读，留空用默认路径。</span></label>
-            </div>
-            <div class="hint" id="shiftBorrowStatus" style="margin-top:8px">运行状态：—</div>
-            <div class="hint" style="margin-top:6px">下方「恢复默认值」会把全部设置项（含本区块）回填为程序预设值；访问密钥与监听地址保留当前值，避免把自己关在门外。</div>
-          </div>
-        </div>
+        <!-- Shift 凭据只读借用模块已移到「账户池」页（配置页参数过多）。
+             控件带 form="cfgForm" 仍归属配置表单，collectConfig/loadConfig 无需改动。 -->
 
         <div class="box">
           <header><h3>主动额度扫描</h3></header>

@@ -102,3 +102,92 @@ func TestAppJSRestoreDefaultsControl(t *testing.T) {
 		}
 	}
 }
+
+// 覆盖矩阵 UI-SB-03：Shift 模块在账户池页、配置页无该模块、控件归属 cfgForm。
+// 编号 UI-SB-03 | 场景 页面结构 | 输入 index.html | 预期 标题仅出现在 view-accounts 段、7 控件带 form=cfgForm |
+// 实际 Go 字符串断言 | 覆盖目标 UI 迁移完整性
+func TestShiftModuleMovedToAccountsView(t *testing.T) {
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	start := strings.Index(s, `id="view-accounts"`)
+	next := strings.Index(s[start+10:], `<section class="view"`)
+	if next >= 0 {
+		next += start + 10
+	}
+	cfgStart := strings.Index(s, `id="view-config"`)
+	cfgNext := strings.Index(s[cfgStart+10:], `<section class="view"`)
+	if cfgNext >= 0 {
+		cfgNext += cfgStart + 10
+	}
+	if start < 0 || next < 0 || cfgStart < 0 || cfgNext < 0 || !(start < next && cfgStart < cfgNext) {
+		t.Fatalf("view 定位异常: accounts=%d next=%d config=%d cfgNext=%d", start, next, cfgStart, cfgNext)
+	}
+	accountsView := s[start:next]
+	configView := s[cfgStart:cfgNext]
+	if !strings.Contains(accountsView, "Shift 凭据只读借用（账户池）") {
+		t.Fatal("账户池页缺少 Shift 模块标题")
+	}
+	if strings.Contains(configView, "Shift 凭据只读借用（账户池）") {
+		t.Fatal("配置页仍残留 Shift 模块标题")
+	}
+	for _, name := range []string{
+		"shift_borrow_enabled", "shift_borrow_shift_dir", "shift_borrow_accounts_file",
+		"shift_borrow_owner_file", "shift_borrow_links_file",
+		"shift_borrow_scan_interval_seconds", "shift_borrow_freeze_on_official_owner",
+	} {
+		if !strings.Contains(accountsView, `name="`+name+`" form="cfgForm"`) {
+			t.Fatalf("账户池页控件 %s 未带 form=cfgForm", name)
+		}
+	}
+	for _, want := range []string{"btnShiftScan", "btnShiftRestoreDefaults", "shiftBorrowDiag", "shiftBorrowStatus"} {
+		if !strings.Contains(accountsView, want) {
+			t.Fatalf("账户池页缺少 %s", want)
+		}
+	}
+}
+
+// 覆盖矩阵 UI-SB-04：全局恢复默认值跳过 Shift 字段；模块恢复只回填 Shift 字段。
+// 编号 UI-SB-04 | 场景 恢复默认值隔离 | 输入 app.js 源码+node 执行 applyConfigDefaults |
+// 预期 全局恢复不动 shift 字段、模块恢复只动 shift | 实际 node 断言 | 覆盖目标 参数互不干扰
+func TestShiftRestoreDefaultsIsolation(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync(process.argv[2],'utf8');
+const nStart=src.indexOf('const RESTORE_KEEP = new Set(');
+const nEnd=src.indexOf('];',src.indexOf('const SHIFT_CFG_NAMES = ['))+2;
+const aStart=src.indexOf('function applyConfigDefaults(');
+const aEnd=src.indexOf('\nasync function restoreConfigDefaults(');
+const sStart=src.indexOf('function applyShiftFields(');
+const sEnd=src.indexOf('\n// 进入账户池页时回填');
+assert.ok(nStart>=0&&nEnd>nStart&&aStart>nEnd&&aEnd>aStart&&sStart>aEnd&&sEnd>sStart,'symbols not found in order');
+const mk=(type)=>({type:type,value:'keep',checked:false,disabled:false});
+const shift=mk('checkbox'), other=mk('text');
+const f={elements:{shift_borrow_enabled:shift, user_agent:other},querySelectorAll:()=>[]};
+const ctx={String,Number,Math,Date,Object,Array,JSON,RegExp,console,
+ $:id=>id==='cfgForm'?f:{}, CFG_MAP:{shift_borrow_enabled:['pool','shift_borrow','enabled'],user_agent:['upstream','user_agent']},
+ dig:(o,p)=>p.reduce((a,k)=>a&&a[k],o), thinkingModeOf:()=>'client', markDurationFields:()=>{},
+ refreshEffortDowngradeNote:()=>{}};
+vm.createContext(ctx);
+vm.runInContext(src.slice(nStart,nEnd)+'\n'+src.slice(aStart,aEnd)+'\n'+src.slice(sStart,sEnd)+'\nthis.apply=applyConfigDefaults;this.applyShift=applyShiftFields;this.NAMES=SHIFT_CFG_NAMES;',ctx);
+const defs={pool:{shift_borrow:{enabled:true}},upstream:{user_agent:'DEFAULT_UA'}};
+ctx.apply(defs);
+assert.equal(shift.checked,false,'global restore must NOT fill shift field');
+assert.equal(other.value,'DEFAULT_UA','global restore must fill non-shift field');
+ctx.applyShift(defs);
+assert.equal(shift.checked,true,'module restore must fill shift field');
+assert.equal(other.value,'DEFAULT_UA','module restore must NOT touch non-shift field');
+console.log('shift restore isolation passed');`
+	path := filepath.Join(t.TempDir(), "shift-isolation.cjs")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, path, "app.js").CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+}

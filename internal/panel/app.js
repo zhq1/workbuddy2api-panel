@@ -663,6 +663,8 @@ function go(v) {
   // 才带上备注。已加载过就不重复请求。
   if (!overviewData && v !== 'accounts' && v !== 'chat') loadOverview(true);
   if (v === 'chat') chatEnter();
+  // Shift 借用模块已移到账户池页：进入时回填本模块字段 + 运行快照（与设置页 loadConfig 解耦）。
+  if (v === 'accounts' && typeof loadShiftBorrowFields === 'function') loadShiftBorrowFields();
   if (v === 'models' && !$('mdBody').children.length) loadModels();
   if (v === 'modelrules') loadModelRules();
   if (v === 'modellimits') loadModelLimits();
@@ -2956,6 +2958,14 @@ let cfgDefaults = null;
 // auth_dir/state_file 改默认值会让现有账号与状态整池消失。
 const RESTORE_KEEP = new Set(['api_key', 'listen']);
 
+// Shift 借用模块字段（在账户池页，带 form="cfgForm"）。
+// 全局恢复默认值跳过这些字段——它们由账户池页的「恢复本模块默认值」独立管理。
+const SHIFT_CFG_NAMES = [
+  'shift_borrow_enabled', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file',
+  'shift_borrow_owner_file', 'shift_borrow_links_file',
+  'shift_borrow_scan_interval_seconds', 'shift_borrow_freeze_on_official_owner',
+];
+
 // 把预设默认值写进表单（只改 DOM，不写盘）；返回回填字段数。
 // 只覆盖 CFG_MAP 里存在的字段：用户手写/老版本的未知键不在表单里，collectConfig
 // 也不会动它们（深合并保留），天然安全。受环境变量托管的字段保持禁用不动。
@@ -2964,6 +2974,9 @@ function applyConfigDefaults(defaults) {
   let n = 0;
   for (const [name, path] of Object.entries(CFG_MAP)) {
     if (RESTORE_KEEP.has(name)) continue;
+    // Shift 借用模块已有独立的「恢复本模块默认值」按钮（在账户池页），
+    // 全局恢复默认值不再覆盖它，避免配置页参数被本模块改动连带影响。
+    if (SHIFT_CFG_NAMES.includes(name)) continue;
     const el = f.elements[name];
     if (!el || el.disabled) continue;
     const v = dig(defaults, path);
@@ -3030,16 +3043,47 @@ async function loadConfig() {
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
 }
 
-// Shift 凭据只读借用的只读运行快照：借用/冻结/回退数量 + 最近扫描。
-// 老版本后端没有这个接口时保持「—」，不影响配置页其他部分。
+// Shift 凭据只读借用（账户池页）：字段回填、运行快照、诊断、立即扫描、模块级恢复默认。
+// 控件带 form="cfgForm"，归属配置表单，collectConfig/loadConfig 的取值路径不变。
+// SHIFT_CFG_NAMES 定义在 RESTORE_KEEP 之后（见上）。
+
+// 只回填本模块字段（从 config 快照），不碰配置页其他参数。
+function applyShiftFields(cfg) {
+  const f = $('cfgForm');
+  if (!f || !cfg) return 0;
+  let n = 0;
+  for (const name of SHIFT_CFG_NAMES) {
+    const el = f.elements[name];
+    if (!el) continue;
+    const v = dig(cfg, CFG_MAP[name]);
+    if (v === undefined) continue;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v == null ? '' : v;
+    n++;
+  }
+  return n;
+}
+
+// 进入账户池页时回填本模块字段（loadConfig 只在设置页跑，这里独立补一次）。
+async function loadShiftBorrowFields() {
+  try {
+    const d = await api('config');
+    applyShiftFields(d.config || {});
+    await refreshShiftBorrowStatus();
+  } catch (e) { /* 老版本无接口时忽略 */ }
+}
+
+// 运行快照 + 诊断：池空时明确告知「不是没扫描，是池里没有载体账号」。
 async function refreshShiftBorrowStatus() {
   const el = $('shiftBorrowStatus');
+  const diag = $('shiftBorrowDiag');
   if (!el) return;
   try {
     const d = await api('shift_borrow');
     if (!d) return;
     if (d.enabled === false) {
       el.textContent = '运行状态：已关闭（沿用面板自有凭据）';
+      if (diag) diag.textContent = '诊断：策略已关闭';
       return;
     }
     const parts = [
@@ -3052,8 +3096,49 @@ async function refreshShiftBorrowStatus() {
     ];
     if (d.last_error) parts.push('上次错误：' + d.last_error);
     el.textContent = '运行状态：' + parts.join(' / ');
+    if (diag) {
+      const found = Number(d.accounts_found) || 0;
+      const pool = Number(d.pool_accounts) || 0;
+      if (d.last_error) diag.textContent = '诊断：读取 Shift 配置失败——' + d.last_error;
+      else if (pool === 0) diag.textContent = '诊断：Shift 找到 ' + found + ' 个账号，但面板池 0 个。借用只作用于面板池内同名 uid 账号，请先用「添加账号」把号加入面板池。';
+      else if (found === 0) diag.textContent = '诊断：Shift 目录未找到账号（或 accounts.json 为空）；当前 ' + pool + ' 个面板账号按自有凭据运行。';
+      else if ((d.borrowed || 0) === 0) diag.textContent = '诊断：Shift ' + found + ' 个 / 面板 ' + pool + ' 个，但 uid 无交集。借用按相同 uid 匹配，请确认两边账号 uid 一致。';
+      else diag.textContent = '诊断：Shift ' + found + ' 个 / 面板 ' + pool + ' 个，已借用 ' + (d.borrowed || 0) + ' 个。';
+    }
   } catch (e) { /* 老版本无此接口，忽略 */ }
 }
+
+// 立即扫描：走后端同一 scanOnce，只读零上游请求。
+async function rescanShiftBorrow() {
+  const btn = $('btnShiftScan');
+  if (!btn) return;
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = '扫描中…';
+  try {
+    await api('shift_borrow/scan', { method: 'POST' });
+    await refreshShiftBorrowStatus();
+    toast('已重新扫描本地 Shift 凭据', 'ok');
+  } catch (e) {
+    toast('扫描失败：' + (e.message || '后端不支持，请升级服务'), 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+// 模块级恢复默认：只回填本模块字段，不碰配置页参数；仍需在设置页点保存才写盘。
+async function restoreShiftDefaults() {
+  if (!confirm('只把「Shift 凭据只读借用」本模块字段恢复为预设默认值？\n\n配置页其他参数不受影响；回填后需到「设置」页点「保存配置」才写盘。')) return;
+  try {
+    if (!cfgDefaults) cfgDefaults = (await api('config/defaults')).config || {};
+    const n = applyShiftFields(cfgDefaults);
+    toast('已回填 ' + n + ' 项本模块默认值，请到设置页保存', 'ok');
+  } catch (e) { toast('恢复默认值失败：' + e.message, 'err'); }
+}
+
+if ($('btnShiftScan')) $('btnShiftScan').onclick = rescanShiftBorrow;
+if ($('btnShiftRestoreDefaults')) $('btnShiftRestoreDefaults').onclick = restoreShiftDefaults;
 
 /* 默认网关档位不支持提示：选中档位若高于/低于某些模型的支持范围，网关会按
    「≤ 目标档的最高支持档，没有更低的正档则取最低正档」降级（off 不参与降级）。
@@ -3534,6 +3619,7 @@ function refreshVisible() {
   if (pageHidden) return;   // 后台不刷（见上）
   if (view === 'accounts') {
     loadOverview(true);
+    if (typeof refreshShiftBorrowStatus === 'function') refreshShiftBorrowStatus();
   }
   else if (view === 'logs') { loadOverview(true); loadLogs(); }
   else if (view === 'proxies') loadProxies(true);

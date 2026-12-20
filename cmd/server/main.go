@@ -667,7 +667,19 @@ func main() {
 		OfficialHoldDir:      officialHoldDir(cfg),
 		OfficialHoldEnabled:  cfg.Pool.OfficialHold.Enabled,
 		DesktopDetectEnabled: cfg.Pool.DesktopDetect.Enabled,
-		ShiftBorrowStats:     shiftBorrow.Stats,
+		ShiftBorrowStats: func() map[string]any {
+			s := shiftBorrow.Stats()
+			// 面板池账号数：借用按 uid 匹配池内账号，池空时 Shift 有多少号都借不到。
+			// 透出此数让面板能直接诊断「不是扫描没跑，是池里没有载体账号」。
+			s["pool_accounts"] = len(p.List())
+			return s
+		},
+		ShiftBorrowRescan: func() map[string]any {
+			shiftBorrow.scanOnce()
+			s := shiftBorrow.Stats()
+			s["pool_accounts"] = len(p.List())
+			return s
+		},
 		// 预设默认值（只读）：与 FillMissingConfigKeys 同一口径，供面板「恢复默认值」按钮回填。
 		LoadDefaults: func() map[string]any {
 			m, err := defaultConfigMap()
