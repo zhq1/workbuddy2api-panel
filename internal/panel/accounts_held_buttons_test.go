@@ -30,6 +30,7 @@ const stubs = {
   disabledKind: () => null, disabledAge: () => '',
   ago: () => '刚刚', dur: () => '1m',
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>', pkExpiryText: () => '0m',
   accountProxyHTML: () => '',
   els: {},
 };

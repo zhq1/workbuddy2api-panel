@@ -34,6 +34,7 @@ const ctx = {
   syncStateFilter: () => {}, ACC_STATES: [], accStateFilter: '',
   accSel: new Set(), syncAccSelBar: () => {},
   rateLimitRowsHtml: () => '', formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>', pkExpiryText: () => '0m',
   disabledKind: () => ({ label:'已禁用', tone:'warn', action:'' }), disabledAge: () => '3 天前',
   officialHoldEnabled: true, desktopDetectEnabled: true,
 };

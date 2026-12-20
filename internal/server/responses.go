@@ -70,7 +70,8 @@ func (h *Handler) responses(w http.ResponseWriter, r *http.Request) {
 		Stream bool `json:"stream"`
 	}
 	_ = json.Unmarshal(chat, &peek)
-	rw := &responsesWriter{ResponseWriter: w, stream: peek.Stream, meta: meta, state: st, store: h.respStore}
+	rw := &responsesWriter{ResponseWriter: w, stream: peek.Stream, meta: meta, state: st, store: h.respStore,
+		allowReasoningOnly: bodyDeclaresUserDeliveryTool(chat)}
 	defer rw.finish()
 	ctx := r.Context()
 	// 有状态请求先登记在途档案：cancel 要在上游第一个 chunk 到达前就生效（此时还没有
@@ -1098,7 +1099,7 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 	if msg != nil {
 		if rc, ok := msg["reasoning_content"].(string); ok && rc != "" {
 			output = append(output, map[string]any{
-				"id":      "rs_" + id,
+				"id":      fmt.Sprintf("rs_%s_%d", id, len(output)),
 				"type":    "reasoning",
 				"status":  status,
 				"summary": []any{map[string]any{"type": "summary_text", "text": rc}},
@@ -1107,15 +1108,20 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 		content, _ := msg["content"].(string)
 		tcs, _ := msg["tool_calls"].([]any)
 		if content != "" || len(tcs) == 0 {
+			phase := "final_answer"
+			if len(tcs) > 0 {
+				phase = "commentary"
+			}
 			output = append(output, map[string]any{
-				"id":      "msg_" + id,
+				"id":      fmt.Sprintf("msg_%s_%d", id, len(output)),
 				"type":    "message",
 				"status":  status,
+				"phase":   phase,
 				"role":    "assistant",
 				"content": []any{map[string]any{"type": "output_text", "text": content}},
 			})
 		}
-		for _, tci := range tcs {
+		for i, tci := range tcs {
 			tc, _ := tci.(map[string]any)
 			if tc == nil {
 				continue
@@ -1127,6 +1133,9 @@ func chatCompletionToResponse(obj map[string]any, meta *responsesMeta) map[strin
 				args = asString(fn["arguments"])
 			}
 			callID := asString(tc["id"])
+			if callID == "" {
+				callID = fmt.Sprintf("call_%s_%d", id, i)
+			}
 			var item map[string]any
 			if meta.isCustom(name) {
 				// custom(freeform) 回程还原：载荷是整段字符串，不是 JSON 参数。
@@ -1311,14 +1320,15 @@ func respID(chatID string) string {
 
 type responsesWriter struct {
 	http.ResponseWriter
-	stream  bool
-	status  int
-	hdrSent bool
-	rest    []byte
-	body    []byte
-	x       streamState
-	meta    *responsesMeta
-	aborted bool // 客户端已走：finish 什么都不写（否则流式会补一条 200 + response.failed，被记成成功）
+	stream             bool
+	status             int
+	hdrSent            bool
+	rest               []byte
+	body               []byte
+	x                  streamState
+	meta               *responsesMeta
+	allowReasoningOnly bool // 声明 SendToUser 等显式外发工具的 Agent 允许合法静默思考收尾
+	aborted            bool // 客户端已走：finish 什么都不写（否则流式会补一条 200 + response.failed，被记成成功）
 	// state / store 有状态请求的解析结果与档案表；state 为 nil 或 enabled=false 时
 	// 所有存档动作都是 no-op，行为与旧版一致。
 	state *responsesState
@@ -1372,6 +1382,7 @@ type streamState struct {
 	// sawFinish/sawDone 上游正常收尾的两种标志：finish_reason 与 [DONE]。
 	// 两者都没有就结束 = 异常 EOF / 断流，此时工具载荷不可信（见 closeOpenItems）。
 	sawFinish, sawDone    bool
+	hasTools              bool
 	id, model             string
 	createdAt             int64
 	outN                  int
@@ -1499,7 +1510,7 @@ func (w *responsesWriter) flushJSON() {
 	// 非流式同一条判据：只有思考、没有正文与工具调用 → 502 让客户端重试，不再回
 	// 一个「成功但内容为空」的 Responses 对象（客户端会把空 output 当模型没话说的
 	// 正常收尾）。流式侧见 emitCompleted 的同名判定。
-	if responsesReasoningOnly(raw) {
+	if !w.allowReasoningOnly && responsesReasoningOnly(raw) {
 		log.Printf("WARN: [responses] 非流式：上游只返回思考、正文与工具调用皆空 → 502 empty_reasoning_only（交客户端重试）")
 		w.discardRecord()
 		writeOpenAIError(w.ResponseWriter, http.StatusBadGateway, "empty_reasoning_only",
@@ -1601,6 +1612,9 @@ func (w *responsesWriter) handleFrame(frame string) error {
 func (w *responsesWriter) handleChunk(obj map[string]any) error {
 	if !w.x.created {
 		id, _ := obj["id"].(string)
+		if id == "" {
+			id = fmt.Sprintf("wb2a-%d", time.Now().UnixNano())
+		}
 		model, _ := obj["model"].(string)
 		w.x.id = id
 		w.x.model = model
@@ -1726,7 +1740,7 @@ func (w *responsesWriter) ensureReasoning() error {
 		return nil
 	}
 	w.x.reasoningIdx = w.nextIdx()
-	w.x.reasoningID = "rs_" + w.x.id
+	w.x.reasoningID = fmt.Sprintf("rs_%s_%d", w.x.id, w.x.reasoningIdx)
 	w.x.reasoningOpen = true
 	if err := w.emit("response.output_item.added", map[string]any{
 		"output_index": w.x.reasoningIdx,
@@ -1756,7 +1770,7 @@ func (w *responsesWriter) ensureMessageText() error {
 	}
 	if !w.x.messageOpen {
 		w.x.messageIdx = w.nextIdx()
-		w.x.msgID = "msg_" + w.x.id
+		w.x.msgID = fmt.Sprintf("msg_%s_%d", w.x.id, w.x.messageIdx)
 		w.x.messageOpen = true
 		if err := w.emit("response.output_item.added", map[string]any{
 			"output_index": w.x.messageIdx,
@@ -1781,6 +1795,9 @@ func (w *responsesWriter) ensureMessageText() error {
 }
 
 func (w *responsesWriter) handleToolDeltas(tcs []any) error {
+	if len(tcs) > 0 {
+		w.x.hasTools = true
+	}
 	if err := w.closeReasoning(); err != nil {
 		return err
 	}
@@ -1807,6 +1824,8 @@ func (w *responsesWriter) handleToolDeltas(tcs []any) error {
 		}
 		if id := asString(tc["id"]); id != "" {
 			acc.id = id
+		} else if acc.id == "" {
+			acc.id = fmt.Sprintf("call_%s_%d", w.x.id, idx)
 		}
 		fn, _ := tc["function"].(map[string]any)
 		args := ""
@@ -2035,10 +2054,15 @@ func (w *responsesWriter) closeMessage() error {
 		}
 		w.x.textOpen = false
 	}
+	phase := "final_answer"
+	if w.x.hasTools || len(w.x.toolOrder) > 0 || len(w.x.tools) > 0 {
+		phase = "commentary"
+	}
 	item := map[string]any{
 		"id":     w.x.msgID,
 		"type":   "message",
 		"status": w.itemStatus(),
+		"phase":  phase,
 		"role":   "assistant",
 		"content": []any{
 			map[string]any{"type": "output_text", "text": w.x.messageText.String()},
@@ -2160,6 +2184,9 @@ func (w *responsesWriter) emitCompleted() error {
 // 托管工具（preItems 里的 image_generation_call）在对话开始前就交付、也已经扣费，模型随后
 // 只想不说是正常收尾；判成 failed 会让客户端重试、把已扣费的图再出一遍。
 func (w *responsesWriter) reasoningOnlyNoOutput() bool {
+	if w.allowReasoningOnly {
+		return false
+	}
 	if w.x.status == "incomplete" {
 		return false
 	}
