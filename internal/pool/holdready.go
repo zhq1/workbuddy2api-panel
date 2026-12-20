@@ -116,22 +116,30 @@ func (p *Pool) ShiftRevokedUIDs() []string {
 	return out
 }
 
-// CanTouch 判断是否可以对该 uid 发起任何上游操作（含只读查询与探针）。
+// Dispatchable 报告是否允许该 uid 的出站请求真正发到上游（upstream.Client.do 的
+// AllowDispatch 收口）。只判「判定就绪 + 未被冻结」：包含 Shift 借用号（借用只服务
+// 网关推理，chat 与 /v1/models 目录拉取的出站必须放行），不包含 ShiftBorrowOnly
+// 限制——那是 CanTouch 的职责（禁止面板/后台写任务代操作）。
+func (p *Pool) Dispatchable(uid string) bool {
+	if !p.holdReady.Load() {
+		return false
+	}
+	return !p.Held(uid)
+}
+
+// CanTouch 判断面板/后台任务是否允许对该 uid 发起写操作或主动探针。
 // 冻结判定未就绪时一律拒绝；就绪后冻结号拒绝。这是所有入口守卫的统一判据，
 // 禁止各调用方自行只判 Held 而漏掉 HoldReady。
 //
 // Shift 借用槽位/借用中账号同样拒绝：借用只服务网关推理的 AT，补领清扫、
 // 签到、旅行、自动任务等写操作与面板探针都由 Shift 自身负责，面板不得代做
 // （实测借用号被面板任务/请求使用后 1-2 分钟即被上游吊销 session）。
-// 网关 chat 选号走 pool.selectable，不经过 CanTouch，因此推理不受影响。
+// 网关出站走 Dispatchable（AllowDispatch），因此推理不受本限制影响。
 func (p *Pool) CanTouch(uid string) bool {
-	if !p.holdReady.Load() {
+	if !p.Dispatchable(uid) {
 		return false
 	}
-	if p.ShiftBorrowOnly(uid) {
-		return false
-	}
-	return !p.Held(uid)
+	return !p.ShiftBorrowOnly(uid)
 }
 
 // ShiftBorrowOnly 报告该 uid 是否属于 Shift 只读借用（虚拟槽位或正在借用 AT）。

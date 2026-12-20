@@ -247,10 +247,12 @@ func main() {
 	// 方法值读的是 Pool 当前快照，热重载不需要重新赋值。
 	up.BeforeDispatch = p.DispatchWait
 
-	// 官方客户端占用冻结的最后一道收口：所有账号感知上游请求（chat/探针/刷新/
-	// 签到/保活/任务/活动）在 do() 里按 uid 裁决。holdReady=false（首检未完成）
-	// 或 uid 被冻结时直接拒绝，一个包都不发到上游，杜绝双续期。
-	up.AllowDispatch = p.CanTouch
+	// 官方客户端占用冻结的最后一道收口：所有账号感知上游请求在 do() 里按 uid
+	// 裁决。holdReady=false（首检未完成）或 uid 被冻结（含 Shift revoked）时直接
+	// 拒绝，一个包都不发到上游，杜绝双续期。
+	// 用 Dispatchable 而非 CanTouch：借用号必须允许网关推理与目录拉取出站，
+	// ShiftBorrowOnly 仅用于面板/后台写任务拦截（CanTouch）。
+	up.AllowDispatch = p.Dispatchable
 
 	// owner 闸门：刷新前比对客户端/Shift 的 token owner 与代次。冻结只挡
 	// 「此刻在用」，解冻后上一代 RT 仍会撞 family revoke；这一层零 RT 请求。

@@ -359,6 +359,12 @@ func (p *Pool) floorBlockedForModel(e *entry, model string, now time.Time) bool 
 // floorBlockedForRealmModel 同上，但带 realm 上下文（倍率按 (realm, 模型) 分桶，
 // 同名模型在 CN / global 两域倍率可不同）。realm 为空时按倍率表的空域键查。
 func (p *Pool) floorBlockedForRealmModel(e *entry, model, realm string, now time.Time) bool {
+	// Shift 借用号豁免积分保底：面板不刷新借用号余额（零探针约束），本地 credits 恒 0
+	// 是「未知」而非「真余额为零」；若按 0 拦截，所有收费模型都会被 floor 挡死，借用
+	// 模式实际不可用。是否欠费交给上游 402/ErrHardCredit 判定。
+	if shiftBorrowOnlyEntry(e) {
+		return false
+	}
 	if p.creditFloor <= 0 || model == "" || e.exactCredits() >= float64(p.creditFloor) {
 		return false
 	}
