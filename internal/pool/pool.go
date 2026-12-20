@@ -700,6 +700,52 @@ func (p *Pool) Add(a *auth.Auth) {
 	p.upsertLocked(a)
 }
 
+// RefreshVirtualIdentity 用 Shift 账号库的最新昵称/域名校正借用槽位的元数据。
+// 槽位没有本地 auth 文件，重启后只能靠 state 快照还原展示名与域；旧 state 缺字段
+// 或 Shift 侧改名时由此补齐。只动元数据：不碰令牌、不写 auths 文件；有变更即置
+// dirty 落盘，域/realm 变化时重算规则展开。非借用槽位或未知 uid 返回 false。
+func (p *Pool) RefreshVirtualIdentity(uid, nickname, domain string) bool {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return false
+	}
+	nickname = strings.TrimSpace(nickname)
+	domain = strings.TrimSpace(domain)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.a == nil || !e.a.ShiftBorrowVirtual || e.a.FilePath != "" {
+		return false
+	}
+	a := e.a
+	oldRealm := a.Realm()
+	changed := false
+	a.Lock()
+	if nickname != "" && a.Nickname != nickname {
+		a.Nickname = nickname
+		changed = true
+	}
+	if domain != "" && a.Domain != domain {
+		a.Domain = domain
+		changed = true
+	}
+	a.Unlock()
+	if domain != "" {
+		if want := auth.ResolveRealm("", domain); a.RealmStored() != want {
+			if ch, err := auth.BackfillRealmFor(a, want); err == nil && ch {
+				changed = true
+			}
+		}
+	}
+	if a.Realm() != oldRealm {
+		p.recomputeRulesLocked()
+	}
+	if changed {
+		p.dirty.Store(true)
+	}
+	return changed
+}
+
 // AuthFor 返回账号凭证指针（只读用途：发起内部请求，如额度窗口探针）。
 //
 // 为什么需要它：池对外只给 Status（纯展示数据），而「用某个具体账号发一个最小请求」

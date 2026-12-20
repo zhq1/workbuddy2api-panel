@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/auth"
@@ -191,6 +192,21 @@ func (p *Pool) applyRulesLocked(rules []ModelRule) {
 	p.recomputeRulesLocked()
 }
 
+// statePlaceholderAuth 用 state 快照重建占位凭证：UID 必须还原，昵称/域/realm 一并
+// 还原（借用槽位无 auth 文件，缺失会显示「未命名」且 realm 退回 cn 误判规则域）。
+// realm 优先取持久化值，否则按 domain 推断（老 state 无 realm 字段时零回归）。
+func statePlaceholderAuth(uid string, s stateAccount) *auth.Auth {
+	a := &auth.Auth{UID: uid, Nickname: s.Nickname, Domain: s.Domain, ShiftBorrowVirtual: s.ShiftBorrowVirtual}
+	if strings.TrimSpace(s.Realm) != "" {
+		if _, err := auth.BackfillRealmFor(a, strings.TrimSpace(s.Realm)); err != nil {
+			_, _ = a.BackfillRealm()
+		}
+		return a
+	}
+	_, _ = a.BackfillRealm()
+	return a
+}
+
 // applyAccountsLocked 用持久化账号状态覆盖/插入 byUID（placeholder 凭证，Add 时换全）。
 // 本地 load() 与 Redis 快照恢复共用；调用方必须已持有 p.mu。
 func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
@@ -206,7 +222,9 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		e := &entry{
 			// placeholder，Add 时会换成完整凭证；Shift 借用槽位标记必须随 state 恢复：
 			// 否则启动 SyncToDir/热重载会把槽位当普通账号剔除，账号挂的规则/分组/暂停全丢。
-			a:                        &auth.Auth{UID: uid, ShiftBorrowVirtual: s.ShiftBorrowVirtual},
+			// 昵称/域一并还原：槽位无 auth 文件，缺失会让面板重启后显示「未命名」，
+			// 且 realm 退化成 cn 导致规则按错误域展开。
+			a:                        statePlaceholderAuth(uid, s),
 			credits:                  s.Credits,
 			creditsRemainder:         s.CreditsRemainder,
 			creditsTotal:             s.CreditsTotal,
@@ -455,6 +473,12 @@ func stateOf(e *entry, now time.Time) stateAccount {
 		// Shift 借用槽位标记：不落盘的旧实现在重启后被 SyncToDir 当普通账号删除，
 		// 再由借用扫描器重建出空条目（规则引用清零）。属于持久语义，随账号状态保存。
 		ShiftBorrowVirtual: e.a != nil && e.a.ShiftBorrowVirtual,
+	}
+	// 昵称/域/realm 快照：借用槽位重启后只能从这里还原展示名与规则域。
+	if e.a != nil {
+		s.Nickname = e.a.Nickname
+		s.Domain = e.a.Domain
+		s.Realm = e.a.Realm()
 	}
 	// 日预算计数：只落当天的数（跨天不落，重启时同口径丢弃）。
 	if e.dailyDay == cst.Day(now) && e.dailySpent > 0 {
