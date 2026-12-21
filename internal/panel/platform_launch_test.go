@@ -139,3 +139,44 @@ func findRepoRoot(t *testing.T) string {
 	t.Fatalf("找不到仓库根（从 %s 向上 6 层）", dir)
 	return ""
 }
+
+// TestLaunchScriptsRebuildOnSourceChange 防止回到「二进制存在就永不重编译」。
+// 三个启动脚本必须在源码比二进制新时自动重编译；否则改完源码后启动的仍是旧程序。
+func TestLaunchScriptsRebuildOnSourceChange(t *testing.T) {
+	root := findRepoRoot(t)
+	cases := []struct {
+		id, file string
+		needs    []string
+		// 旧实现直接在「二进制不存在」分支内编译，源码更新后永不重编译。
+		forbidden []string
+	}{
+		{"MAC-BUILD", "start.command",
+			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -o wb2api ./cmd/server", "编译失败，已停止启动"},
+			[]string{"echo \"[BUILD] 编译中...\"\n  go build -o wb2api", "go build -o wb2api ./cmd/server || exit 1"}},
+		{"LNX-BUILD", "start.sh",
+			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -o wb2api ./cmd/server", "编译失败，已停止启动"},
+			[]string{"echo \"[BUILD] 编译中...\"\n  go build -o wb2api", "go build -o wb2api ./cmd/server || exit 1"}},
+		{"WIN-BUILD", "start.ps1",
+			[]string{"$needBuild", "Test-Path $exe", "LastWriteTimeUtc", "Filter '*.go'", "notlike '*_test.go'", "@('go.mod', 'go.sum')", "源码已更新，编译中", "go build -o wb2api.exe ./cmd/server", "编译失败，已停止启动"},
+			[]string{"Write-Host '[BUILD] 编译中...'\n    go build -o wb2api.exe", "Write-Error '编译失败'; exit 1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, tc.file))
+			if err != nil {
+				t.Fatalf("缺少 %s: %v", tc.file, err)
+			}
+			s := string(raw)
+			for _, need := range tc.needs {
+				if !strings.Contains(s, need) {
+					t.Errorf("%s 缺少重编译逻辑 %q", tc.file, need)
+				}
+			}
+			for _, bad := range tc.forbidden {
+				if strings.Contains(s, bad) {
+					t.Errorf("%s 仍含旧判定 %q", tc.file, bad)
+				}
+			}
+		})
+	}
+}

@@ -547,6 +547,8 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 
 > 首次启动若 `config.json` 不存在会自动生成随机密钥；`auths/`、`data/`、`config.json`、`wb2api` 均不进版本库。
 > 端口与密钥都从 `config.json` 读取，脚本不硬编码。
+>
+> **源码更新后自动重编译**：`start.command` / `start.sh` / `start.ps1` 启动前会比对源码与二进制的修改时间——`cmd/`、`internal/` 下的 `.go`（不含 `_test.go`）或 `go.mod`/`go.sum` 比 `wb2api` 新时自动 `go build` 覆盖，再启动。旧行为只在二进制不存在时编译，导致「代码改了但双击启动还是旧程序」。编译失败会停止启动并报错，不会拿旧二进制冒充最新。若你从外部脚本（如 lottery-ai-simulator 的「启动网关」）启动，该脚本同样在启动前按需重编译。直接双击 `./wb2api` 不走脚本，需手动 `go build -o wb2api ./cmd/server`。
 
 ## 🪟 Windows 桌面使用（托盘 + 静默启动）
 

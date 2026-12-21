@@ -28,9 +28,20 @@ if [ -n "$PIDS" ]; then
   exit 0
 fi
 
+# 源码比二进制新则自动重编译（二进制不存在也编译）。
+# 只判断 ! -x 会导致「源码改了但旧二进制还在 → 永远启动旧程序」。
+need_build=0
 if [ ! -x ./wb2api ]; then
-  echo "[BUILD] 编译中..."
-  go build -o wb2api ./cmd/server || exit 1
+  need_build=1
+else
+  src_newer=$(find cmd internal -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) ! -name '*_test.go' 2>/dev/null \
+    -newer ./wb2api -print | head -n 1)
+  [ -n "$src_newer" ] && need_build=1
+  [ -n "$(find go.mod go.sum -maxdepth 0 -type f -newer ./wb2api -print 2>/dev/null | head -n 1)" ] && need_build=1
+fi
+if [ "$need_build" -eq 1 ]; then
+  echo "[BUILD] 源码已更新，编译中..."
+  go build -o wb2api ./cmd/server || { echo "[FAIL] 编译失败，已停止启动（避免启动旧二进制）"; exit 1; }
 fi
 
 mkdir -p data
