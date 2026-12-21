@@ -440,6 +440,13 @@ func main() {
 		shiftCredits = cr.Credit
 		log.Printf("Shift 积分快照已启用：借用号/冻结号零上游余额请求（只读 %s）", cr.snapshotsPath())
 	}
+	// Shift 账户展示补充：只读账户状态/积分/模型限额，仅面板展示层覆盖借用号字段。
+	// 不写回 pool、不发上游请求、不影响选号与模型调用。
+	var shiftAccountInfo func(string) *panel.ShiftAccountDisplay
+	if dr := newShiftDisplayReader(cfg); dr != nil {
+		shiftAccountInfo = dr.Info
+		log.Printf("Shift 账户展示已启用：借用号面板显示 Shift 状态/积分/模型限额（只读 %s）", dr.dir)
+	}
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
 		Upstream:       up,
@@ -703,6 +710,7 @@ func main() {
 			return s
 		},
 		// 添加账号弹窗的 Shift 扫描标签：脱敏清单 + 勾选入池（借用槽位，不复制令牌）。
+		ShiftAccountInfo:    shiftAccountInfo,
 		ShiftBorrowAccounts: func() []map[string]any { return shiftBorrow.Accounts() },
 		ShiftBorrowAdd:      func(uids []string) map[string]any { return shiftBorrow.AddVirtualAccounts(uids) },
 		ShiftBorrowRemove:   func(uid string) map[string]any { return shiftBorrow.RemoveVirtualAccount(uid) },

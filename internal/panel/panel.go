@@ -66,6 +66,9 @@ type Config struct {
 	ShiftBorrowRescan func() map[string]any
 	// ShiftBorrowAccounts 返回 Shift 扫描到的脱敏账号清单 + 池内状态；nil 时接口 501。
 	ShiftBorrowAccounts func() []map[string]any
+	// ShiftAccountInfo 返回 uid 的 Shift 只读展示补充；nil 时该 uid 保留网关自身展示值。
+	// 仅用于 /panel/api/overview 账户行展示，不写回 pool、不参与调度/模型调用。
+	ShiftAccountInfo func(uid string) *ShiftAccountDisplay
 	// ShiftBorrowAdd 把勾选 uid 挂进面板池（借用槽位，不复制任何令牌）；nil 时接口 501。
 	ShiftBorrowAdd func(uids []string) map[string]any
 	// ShiftBorrowRemove 把 uid 从 Shift 借用槽位清单移除（仅面板 data 清单，不碰 Shift 目录）；
@@ -528,6 +531,32 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
+	// 账户行视图：借用 Shift AT 的号用 Shift 只读快照补齐展示字段。
+	// pool.Status 是值副本，修改不影响调度状态；普通号原样透出。
+	poolList := p.cfg.Pool.List()
+	accounts := make([]accountView, 0, len(poolList))
+	for _, st := range poolList {
+		v := accountView{Status: st}
+		if p.cfg.ShiftAccountInfo != nil && isShiftDisplayTarget(st) {
+			if d := p.cfg.ShiftAccountInfo(st.UID); d != nil {
+				if d.Nickname != "" {
+					v.Nickname = d.Nickname
+				}
+				if d.Domain != "" {
+					v.Domain = d.Domain
+				}
+				// 有快照就覆盖，包括合法的 0 积分；nil 才表示无数据需回落。
+				v.Credits = d.CreditsRemain
+				v.CreditsTotal = d.CreditsTotal
+				if len(d.RateLimited) > 0 {
+					v.RateLimitedModels = d.RateLimited
+				}
+				v.ShiftDisplay = d
+			}
+		}
+		accounts = append(accounts, v)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": p.cfg.Version,
 		// ui_version 是当前 app.js 的内容指纹。HTML 里的 <script src="app.js?v=..."> 在
@@ -558,7 +587,7 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"in_flight_full":         inFlightFull,
 		// 模型降级路由表：前端据它标注「⤳ 已路由至 X」（限流的模型若配了等价模型）。
 		"model_fallback": p.modelFallbackSnapshot(),
-		"accounts":       p.cfg.Pool.List(),
+		"accounts":       accounts,
 		"proxy_pool":     p.proxySnapshot(),
 		// model_locks 模型级限流全清单（哪些模型不能用、锁了几个号、还要锁多久，移植上游
 		// PR #120）：与 accounts 的账号池视图互补，前端「模型锁池」表直接渲染。无锁时为 null。
