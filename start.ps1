@@ -25,10 +25,31 @@ if ($existing) {
 }
 
 $exe = Join-Path $PSScriptRoot 'wb2api.exe'
-if (-not (Test-Path $exe)) {
-    Write-Host '[BUILD] 编译中...'
+# 源码比二进制新则自动重编译（二进制不存在也编译）。
+# 只判断 Test-Path 会导致「源码改了但旧 exe 还在 → 永远启动旧程序」。
+$needBuild = -not (Test-Path $exe)
+if (-not $needBuild) {
+    $exeStamp = (Get-Item $exe).LastWriteTimeUtc
+    $srcDirs = @('cmd', 'internal')
+    foreach ($d in $srcDirs) {
+        $dir = Join-Path $PSScriptRoot $d
+        if (Test-Path $dir) {
+            $newer = Get-ChildItem -Path $dir -Recurse -File -Filter '*.go' -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTimeUtc -gt $exeStamp -and $_.Name -notlike '*_test.go' } | Select-Object -First 1
+            if ($newer) { $needBuild = $true; break }
+        }
+    }
+    if (-not $needBuild) {
+        foreach ($f in @('go.mod', 'go.sum')) {
+            $p = Join-Path $PSScriptRoot $f
+            if ((Test-Path $p) -and ((Get-Item $p).LastWriteTimeUtc -gt $exeStamp)) { $needBuild = $true; break }
+        }
+    }
+}
+if ($needBuild) {
+    Write-Host '[BUILD] 源码已更新，编译中...'
     go build -o wb2api.exe ./cmd/server
-    if ($LASTEXITCODE -ne 0) { Write-Error '编译失败'; exit 1 }
+    if ($LASTEXITCODE -ne 0) { Write-Error '编译失败，已停止启动（避免启动旧二进制）'; exit 1 }
 }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot 'data') | Out-Null
