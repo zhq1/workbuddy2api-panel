@@ -391,7 +391,11 @@ HTTP/HTTPS 使用标准代理传输；`socks5` 在本机解析目标域名，`so
 2. **出站闸门**：`upstream.Client.do()` 是所有账号感知上游请求的唯一出口（`AllowDispatch = pool.CanTouch`）。冻结号或判定未就绪时在此直接拒绝，**一个包都不发到上游**。即使将来新增业务入口忘了判 held，也不会造成客户端与网关双续期。本地拒发不会写冷却/连败计数。
 3. **刷新前 owner 闸门**：冻结只反映「客户端此刻在用」，解冻后本方手里的 RT 可能已是上一代。每次 `refresh` 事务开始前再比对 owner/代次：Shift `credential-owner.json` 中该 uid 仍属 `official_client`，或客户端 `lastRefreshTime` 晚于本方 RT 的 `iat`、或 Shift 的 `rtJtiPrefix` 与本方 RT 的 `jti` 前缀不一致 → 直接拒绝，**刷新请求为 0**，不罚号、不计 session dead、不标 renew_dead。判定只读内存快照（mtime 未变不读盘），改文件需重启生效。
 
-> 结论：同一账号被三方（官方客户端 / Shift / Web2API）共用时，真正的雷是**同一 refresh token family 被多方轮换**，不是「同时在线」。Web2API 建议只放**不参与 Shift 与官方客户端登录的独占号**；已发生 family revoke 的号只能重新登录，闸门不会伪造出有效 RT。Shift 切号仍需按客户端机制重新登录目标号。
+**借用号/冻结号的积分只读自 Shift**：`pool.shift_borrow.credit_snapshot_enabled`（默认 `true`）让借用 Shift AT 的号与官方持有被冻结的号不再向 billing 查余额——这类请求常返 401，冻结号发任何上游请求都会撞 family revoke。改为只读 `<ShiftDir>/credit_usage_snapshots.json`，按 `session_links.json` 的 `accountId → uid` 映射取该 uid **最新一条**快照（`remaining/total`，浮点取非负整数），纯内存缓存 + mtime/size 指纹，文件未变零读盘。有效期 `credit_snapshot_max_age_minutes`（默认 30 分钟）：快照缺失或过期时**非冻结号**照旧回落上游查询，冻结号始终零请求。仅补积分展示，不伪造到期批次、不改冷却与选号状态；可用 `credit_snapshot_file` 覆盖路径。
+
+**Shift 官方持有自动冻结（迁移期）**：`pool.shift_borrow.freeze_on_official_owner`（默认 `true`）把 Shift `credential-owner.json` 中 `owner=official_client` 的号同步为 `shiftHeld`，与 `desktopHeld` 同效果——选号/任务/刷新/网关请求全停。冻结判据**只看归属记录**：迁移期该号不自动续期、AT 过期或账号行缺失时仍保持冻结；AT 失效只清借用态，不解冻（5 秒快速到期路径同样保留冻结）。`handoff_snapshot` 残留不算官方占用；多候选取 `updatedAt` 最新者；owner 切回 `shift` 后下一轮自动解冻。
+
+> 结论：同一账号被三方（官方客户端 / Shift / Web2API）共用时，真正的雷是**同一 refresh token family 被多方轮换**，不是「同时在线」。Web2API 建议只放**不参与 Shift 与官方客户端登录的独占号**；已发生 family revoke 的号只能重新登录，闸门不会伪造出有效 RT。Shift 切号仍需按客户端机制重新登录目标号。迁移期被官方持有且不再续期的号，一旦参与一次调用就可能吊销整条凭据和全部 cookie，必须保持冻结。
 
 **revoke 接回**：refresh 明确返回 `12153 / invalid_grant / Session has been revoked` 时，账号进入 `revoke_blocked` 内存态：停刷、零重试、不禁用、不写冷却；面板显示「revoke · 需重登接回」。重登后点账户池「接回」或调 `POST /panel/api/accounts/{uid}/revoke_reattach`（`confirm:true`，可选 `owner:"web2api"`）：按 uid 从 `session_links.json` 找 accountId，把新 RT 的 `jti` 前 8 位写回 `credential-owner.json` 的 `rtJtiPrefix/updatedAt`，写前备份、失败不改文件。显式 `owner:"web2api"` 后该号跳过客户端代次比对（独占号场景）；留空则保留原 owner，共享号仍会被 owner 闸门挡住，这是预期行为。`revoke_blocked` 不落盘，重启后下一轮 refresh 重新检测。
 

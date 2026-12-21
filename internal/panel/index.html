@@ -1893,7 +1893,18 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <span class="hint">关闭后完全回到旧模式：不扫描、不借用、不冻结，面板按自己的 <code>auths/</code> 凭据运行。</span></div>
           <div class="switch"><span class="lb">Shift 归属官方客户端时冻结该号</span>
             <input type="checkbox" name="shift_borrow_freeze_on_official_owner" form="cfgForm">
-            <span class="hint">默认开启。读到 <code>credential-owner.json</code> 里 owner 为 <code>official_client</code> 时，该号退出选号并跳过全部上游操作。</span></div>
+            <span class="hint">默认开启。读到 <code>credential-owner.json</code> 里 owner 为 <code>official_client</code> 时，该号退出选号并跳过全部上游操作。冻结只认归属记录：迁移期该号不自动续期、AT 过期或账号行缺失时仍保持冻结，避免调用一次就吊销整条 token family 和全部 cookie；<code>handoff_snapshot</code> 不算占用，owner 切回 <code>shift</code> 后自动解冻。</span></div>
+          <div class="switch"><span class="lb">借用号/冻结号直接用 Shift 积分快照（默认开启）</span>
+            <input type="checkbox" name="shift_borrow_credit_snapshot_enabled" form="cfgForm">
+            <span class="hint">默认开启。借用 Shift AT 的号与官方持有被冻结的号不再向 billing 查余额——这类请求常返 401，冻结号发任何上游请求都会撞 token family revoke。改为只读根目录 <code>credit_usage_snapshots.json</code>，按 <code>session_links.json</code> 的 accountId→uid 取最新一条快照（分钟级更新）。仅补积分展示，不伪造到期批次、不改冷却与选号状态。快照缺失或超过有效期时，非冻结号照旧回落上游；冻结号始终零请求。</span></div>
+          <div class="grid2">
+            <label class="fld"><span class="lb">积分快照有效期（分钟）</span>
+              <input name="shift_borrow_credit_snapshot_max_age_minutes" form="cfgForm" type="number" min="1" max="1440" placeholder="30">
+              <span class="hint">默认 30 分钟。超过该时长的快照视为过期：非冻结号回落上游查询；冻结号仍不查上游（不显示新积分）。</span></label>
+            <label class="fld"><span class="lb">积分快照文件覆盖（可选）</span>
+              <input name="shift_borrow_credit_snapshot_file" form="cfgForm" placeholder="留空 = &lt;Shift 目录&gt;/credit_usage_snapshots.json">
+              <span class="hint">只读。留空用默认路径；映射文件固定用上方 <code>session_links.json</code>（或 <code>links_file</code> 覆盖）。</span></label>
+          </div>
           <div class="switch"><span class="lb">借用号出站身份对齐 Shift（macOS 形态）</span>
             <input type="checkbox" name="shift_borrow_align_client_identity" form="cfgForm">
             <span class="hint">默认开启，<b>仅「启用 Shift 凭据只读借用」开启时生效</b>；借用总开关关闭时本项完全不生效、出站头与旧版一致。开启后，正在借用 Shift AT 的号出站完整对齐 Shift 桌面端（Rust/rustls）：全路径 UA 逐字节使用 Shift 的 macOS Chrome 串、TLS ClientHello 复刻 rustls 0.23（JA4 <code>t13d0b0aht_61a7ad8aa9b6_867a6ff6dde3</code>，直连与经代理同档）、<code>X-Client-Platform: macos</code>、不注入网关全局/文件的 <code>X-Device-Token</code>，避免同一枚 AT 以另一台设备/另一种 TLS 栈的身份出现被上游判为多处使用。</span></div>
