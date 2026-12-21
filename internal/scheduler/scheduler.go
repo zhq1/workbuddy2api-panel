@@ -40,6 +40,10 @@ type Config struct {
 	// Balance 余额采样记录器（可为 nil = 不采样）。
 	// 采样动作挂在 RunBalanceRefreshNow 之后：那里已拿到新鲜余额，不额外打上游。
 	Balance *balance.Recorder
+	// ShiftCredits Shift 积分快照只读供给（nil = 关闭）。
+	// 借用号/冻结号不发上游余额请求，直接用 Shift 自己续期时记录的积分快照。
+	// 返回 (remain, total, ok)；ok=false 表示无可用快照，调用方回落上游。
+	ShiftCredits func(uid string) (remain, total int64, ok bool)
 	// Tasks 任务历史记录器（可为 nil = 不记录）。见 internal/taskhist。
 	// 只记真实尝试：签到/每日活跃/旅行/成长任务/清扫的终态各一行，
 	// 门控跳过与纯读轮询不入表（否则一天下来全是噪声，真失败反而被淹）。
@@ -742,16 +746,25 @@ func (s *Scheduler) runCheckin(ctx context.Context, spread bool) {
 		// 「禁用号照常保号」，冻结号是「官方客户端在用、网关必须完全停手」）。
 		// OfficialHeld=人工标记，DesktopHeld=客户端登录自动检测，两者任一命中即停。
 		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
+			// 冻结号零上游请求；仍用 Shift 只读快照补积分供面板展示。
+			s.applyShiftCredits(st.UID)
 			continue
 		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
+		// 虚拟借用槽位没有自己的 RT，走 Shift 快照，不向上游查余额。
+		if a == nil || a.ShiftBorrowVirtual {
+			if s.applyShiftCredits(st.UID) {
+				continue
+			}
+		}
 		// 无 refresh token 的账号默认跳过（保号以刷新为前提）；静态 API Key 例外——
 		// 它没有 refresh token 也不需要刷新，但下方余额刷新（企业口径）是 credit_floor
 		// 与面板额度的唯一数据源，必须照跑。带 access token 的 JWT 账号保持现状跳过。
 		if a == nil || (a.RefreshTokenValue() == "" && !a.IsAPIKey()) {
+			s.applyShiftCredits(st.UID)
 			continue
 		}
 		// 国际版签到：**不是**「无签到体系」——checkin-activity-status 与 daily-checkin
@@ -780,6 +793,11 @@ func (s *Scheduler) runCheckin(ctx context.Context, spread bool) {
 				// 参数错）重试必然同样失败，排进去只会每天多打几轮无效请求。
 				retryUIDs = append(retryUIDs, st.UID)
 			}
+		}
+		// 借用 AT 的号用 Shift 快照代替 billing 查询：借用号查 billing 常 401，
+		// 且官方持有号的任何上游请求都会撞 family revoke。签到上面已照常执行。
+		if (st.ShiftBorrowed || a.ShiftBorrowVirtual) && s.applyShiftCredits(st.UID) {
+			continue
 		}
 		// 分桶查余额：配置窗口内的积分单独标记，同时记录最早未来到期批次与
 		// 按自然日聚合的全部批次（首页快照与明细共用同一口径）。
@@ -1107,6 +1125,21 @@ func balanceRateLimited(err error) bool {
 // （runBalanceRefreshDue）。
 func (s *Scheduler) RunBalanceRefreshNow() { s.runBalanceRefresh(false) }
 
+// applyShiftCredits 用 Shift 只读快照补积分。返回是否写入成功。
+// 只写 remain/total，不写快过期批次——Shift 快照没有到期明细，不伪造。
+// 不调 ReenableIfCredits：余额来源变化不应改变选号冷却语义。
+func (s *Scheduler) applyShiftCredits(uid string) bool {
+	if s.cfg.ShiftCredits == nil {
+		return false
+	}
+	remain, total, ok := s.cfg.ShiftCredits(uid)
+	if !ok {
+		return false
+	}
+	s.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{Remain: remain, Total: total})
+	return true
+}
+
 // runBalanceRefreshDue 后台周期入口：只刷本轮到期的号（活跃/空闲分档），
 // 并整域跳过 429 退避中的 realm。
 func (s *Scheduler) runBalanceRefreshDue() { s.runBalanceRefresh(true) }
@@ -1145,13 +1178,19 @@ func (s *Scheduler) runBalanceRefresh(dueOnly bool) {
 	}
 	for _, st := range s.cfg.Pool.List() {
 		if !s.canTouch(st.UID) || st.OfficialHeld || st.DesktopHeld {
-			continue // 官方客户端占用：余额查询也是上游请求，一并停
+			// 冻结号零上游请求；用 Shift 只读快照补积分供面板展示。
+			s.applyShiftCredits(st.UID)
+			continue
 		}
 		if st.Disabled && !includeDisabled {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil {
+			continue
+		}
+		// 借用号/虚拟槽位：Shift 快照可用则不打上游（借用号 billing 常 401）。
+		if (st.ShiftBorrowed || a.ShiftBorrowVirtual) && s.applyShiftCredits(st.UID) {
 			continue
 		}
 		realm := a.Realm()

@@ -433,9 +433,17 @@ func main() {
 	defer bal.Stop()
 	log.Printf("[balance] 余额趋势采样已启用: %s 每 %v 一点（%s）", balPath, balance.Interval(), bal.Describe())
 
+	// Shift 积分快照只读供给：借用号/冻结号不查 billing，直接用 Shift 自己续期时
+	// 记录的积分。关闭借用或无快照时注入 nil，调度器自动回落上游查询。
+	var shiftCredits func(string) (int64, int64, bool)
+	if cr := newShiftCreditReader(cfg); cr != nil {
+		shiftCredits = cr.Credit
+		log.Printf("Shift 积分快照已启用：借用号/冻结号零上游余额请求（只读 %s）", cr.snapshotsPath())
+	}
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
 		Upstream:       up,
+		ShiftCredits:   shiftCredits,
 		CheckinHours:   cfg.Schedule.CheckinHours,
 		TravelHours:    cfg.Schedule.TravelHours,
 		ActivityHours:  cfg.Schedule.ActivityHours,
@@ -1499,6 +1507,9 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("pool.shift_borrow.owner_file", current.Pool.ShiftBorrow.OwnerFile, next.Pool.ShiftBorrow.OwnerFile)
 	changed("pool.shift_borrow.links_file", current.Pool.ShiftBorrow.LinksFile, next.Pool.ShiftBorrow.LinksFile)
 	changed("pool.shift_borrow.scan_interval_seconds", current.Pool.ShiftBorrow.ScanIntervalSeconds, next.Pool.ShiftBorrow.ScanIntervalSeconds)
+	changed("pool.shift_borrow.credit_snapshot_enabled", current.Pool.ShiftBorrow.CreditSnapshotEnabled, next.Pool.ShiftBorrow.CreditSnapshotEnabled)
+	changed("pool.shift_borrow.credit_snapshot_max_age_minutes", current.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes, next.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes)
+	changed("pool.shift_borrow.credit_snapshot_file", current.Pool.ShiftBorrow.CreditSnapshotFile, next.Pool.ShiftBorrow.CreditSnapshotFile)
 	changed("pool.shift_borrow.freeze_on_official_owner", current.Pool.ShiftBorrow.FreezeOnOfficialOwner, next.Pool.ShiftBorrow.FreezeOnOfficialOwner)
 	changed("pool.shift_borrow.align_client_identity", current.Pool.ShiftBorrow.AlignClientIdentity, next.Pool.ShiftBorrow.AlignClientIdentity)
 	changed("pool.shift_borrow.align_auto_sync", current.Pool.ShiftBorrow.AlignAutoSync, next.Pool.ShiftBorrow.AlignAutoSync)

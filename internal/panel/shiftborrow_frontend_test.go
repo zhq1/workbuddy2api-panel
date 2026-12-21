@@ -144,7 +144,9 @@ func TestShiftModuleMovedToAccountsView(t *testing.T) {
 	for _, name := range []string{
 		"shift_borrow_enabled", "shift_borrow_shift_dir", "shift_borrow_accounts_file",
 		"shift_borrow_owner_file", "shift_borrow_links_file",
-		"shift_borrow_scan_interval_seconds", "shift_borrow_freeze_on_official_owner",
+		"shift_borrow_scan_interval_seconds", "shift_borrow_credit_snapshot_enabled",
+		"shift_borrow_credit_snapshot_max_age_minutes", "shift_borrow_credit_snapshot_file",
+		"shift_borrow_freeze_on_official_owner",
 		"shift_borrow_align_client_identity", "shift_borrow_align_auto_sync",
 		"shift_borrow_shift_app_path", "shift_borrow_align_sync_base_url",
 	} {

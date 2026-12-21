@@ -785,6 +785,15 @@ type Config struct {
 			// 每轮只是读几个本地 JSON 文件（KB 级），不是上游请求。
 			// Shift 刷新/重登后新 AT 会在一个周期内被面板用上。
 			ScanIntervalSeconds int `json:"scan_interval_seconds"`
+			// CreditSnapshotEnabled 借用号/冻结号是否直接用 Shift 积分快照（缺省 true）。
+			// 打开后这些号不再向 billing 查余额：快照只读、零上游请求，避免 401
+			// 与凭据吊销；快照缺失或过期时非冻结号照旧回落上游。
+			CreditSnapshotEnabled bool `json:"credit_snapshot_enabled"`
+			// CreditSnapshotMaxAgeMinutes 快照有效期（缺省 30 分钟）。
+			// 超过该时长视为过期，非冻结号回落上游查询；冻结号仍零请求。
+			CreditSnapshotMaxAgeMinutes int `json:"credit_snapshot_max_age_minutes"`
+			// CreditSnapshotFile 快照文件路径；留空 = <ShiftDir>/credit_usage_snapshots.json。
+			CreditSnapshotFile string `json:"credit_snapshot_file"`
 			// FreezeOnOfficialOwner 当 Shift 记录该 uid 归属官方客户端时冻结，
 			// 缺省 true。冻结后该 uid 的全部上游操作停手（选号/任务/面板按钮），
 			// 与现有 desktop_detect 的冻结效果一致。关闭后只借用不冻结。
@@ -1219,6 +1228,9 @@ func Default() *Config {
 	c.Pool.ShiftBorrow.OwnerFile = ""
 	c.Pool.ShiftBorrow.LinksFile = ""
 	c.Pool.ShiftBorrow.ScanIntervalSeconds = 30
+	c.Pool.ShiftBorrow.CreditSnapshotEnabled = true
+	c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes = 30
+	c.Pool.ShiftBorrow.CreditSnapshotFile = ""
 	c.Pool.ShiftBorrow.FreezeOnOfficialOwner = true
 	// 借用号出站身份对齐 Shift（macos）：只在 Enabled 打开时生效（main 里做与门）。
 	c.Pool.ShiftBorrow.AlignClientIdentity = true
@@ -1719,6 +1731,10 @@ func (c *Config) normalize() error {
 	// Shift 借用扫描周期：<=0 或超出 5~3600 秒回落 30 秒（防误配成忙循环/形同虚设）。
 	if c.Pool.ShiftBorrow.ScanIntervalSeconds < 5 || c.Pool.ShiftBorrow.ScanIntervalSeconds > 3600 {
 		c.Pool.ShiftBorrow.ScanIntervalSeconds = 30
+	}
+	// 积分快照有效期：<=0 或超出 1~1440 分钟回落 30 分钟。
+	if c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes < 1 || c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes > 1440 {
+		c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes = 30
 	}
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()

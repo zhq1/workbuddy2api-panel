@@ -2905,6 +2905,9 @@ const CFG_MAP = {
   shift_borrow_owner_file: ['pool', 'shift_borrow', 'owner_file'],
   shift_borrow_links_file: ['pool', 'shift_borrow', 'links_file'],
   shift_borrow_scan_interval_seconds: ['pool', 'shift_borrow', 'scan_interval_seconds'],
+  shift_borrow_credit_snapshot_enabled: ['pool', 'shift_borrow', 'credit_snapshot_enabled'],
+  shift_borrow_credit_snapshot_max_age_minutes: ['pool', 'shift_borrow', 'credit_snapshot_max_age_minutes'],
+  shift_borrow_credit_snapshot_file: ['pool', 'shift_borrow', 'credit_snapshot_file'],
   shift_borrow_freeze_on_official_owner: ['pool', 'shift_borrow', 'freeze_on_official_owner'],
   shift_borrow_align_client_identity: ['pool', 'shift_borrow', 'align_client_identity'],
   shift_borrow_align_auto_sync: ['pool', 'shift_borrow', 'align_auto_sync'],
@@ -2956,7 +2959,7 @@ const CFG_MAP = {
  *
  * update_proxy / update_mirror 也是覆盖型（后端空串 = 直连/不设代理，issue #399）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file', 'shift_borrow_owner_file', 'shift_borrow_links_file', 'shift_borrow_shift_app_path', 'shift_borrow_align_sync_base_url']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm', 'update_proxy', 'update_mirror', 'desktop_detect_auth_file', 'desktop_detect_proc_match', 'refresh_owner_gate_shift_dir', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file', 'shift_borrow_owner_file', 'shift_borrow_links_file', 'shift_borrow_shift_app_path', 'shift_borrow_align_sync_base_url', 'shift_borrow_credit_snapshot_file']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -2978,7 +2981,9 @@ const RESTORE_KEEP = new Set(['api_key', 'listen']);
 const SHIFT_CFG_NAMES = [
   'shift_borrow_enabled', 'shift_borrow_shift_dir', 'shift_borrow_accounts_file',
   'shift_borrow_owner_file', 'shift_borrow_links_file',
-  'shift_borrow_scan_interval_seconds', 'shift_borrow_freeze_on_official_owner',
+  'shift_borrow_scan_interval_seconds', 'shift_borrow_credit_snapshot_enabled',
+  'shift_borrow_credit_snapshot_max_age_minutes', 'shift_borrow_credit_snapshot_file',
+  'shift_borrow_freeze_on_official_owner',
   'shift_borrow_align_client_identity', 'shift_borrow_align_auto_sync',
   'shift_borrow_shift_app_path', 'shift_borrow_align_sync_base_url',
 ];

@@ -650,7 +650,7 @@ func (b *shiftBorrower) expireCached(now time.Time) {
 	for _, st := range b.pool.List() {
 		row, ok := rows[st.UID]
 		if ok && row.tokenExpired(now) && b.IsBorrowed(st.UID) {
-			b.clearBorrow(st.UID)
+			b.clearBorrowOnly(st.UID)
 			b.mu.Lock()
 			b.stats.Expired++
 			b.mu.Unlock()
@@ -761,9 +761,27 @@ func (b *shiftBorrower) scanOnce() {
 		if a := b.pool.AuthByUID(st.UID); a != nil && a.ShiftBorrowVirtual {
 			s.VirtualSlots++
 		}
+		// 官方持有冻结与 AT 有效性解耦：迁移期该号不自动续期，AT 迟早过期，
+		// 但归属仍是官方客户端。必须在这个循环最前面置位，任何后续 continue
+		// （令牌缺失/过期/吊销）都不能把冻结撤掉——参与一次调用就可能吊销
+		// 整条 token family 和全部 cookie。
+		officialFreeze := b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner && officialUID != "" && st.UID == officialUID
+		if b.pool.SetShiftHeld(st.UID, officialFreeze) {
+			if officialFreeze {
+				log.Printf("Shift 借用 %s：官方客户端持有（迁移期不自动续期），已冻结全部上游操作", st.UID)
+			} else {
+				log.Printf("Shift 借用 %s：官方占用解除，已解冻", st.UID)
+			}
+		}
+		if officialFreeze {
+			b.pool.SetShiftState(st.UID, pool.ShiftStateOfficial)
+			s.Frozen++
+		} else if b.pool.ShiftStateOf(st.UID) == pool.ShiftStateOfficial {
+			b.pool.SetShiftState(st.UID, "")
+		}
 		row, ok := accounts[st.UID]
 		if !ok || strings.TrimSpace(row.AccessToken) == "" {
-			b.clearBorrow(st.UID)
+			b.clearBorrowOnly(st.UID)
 			s.Fallback++
 			continue
 		}
@@ -772,7 +790,8 @@ func (b *shiftBorrower) scanOnce() {
 		// 不注入已失效的 AT，不参与选号与全部上游任务；面板标「已吊销 · 需重新登录」，
 		// 等 Shift 重新登录（refreshedAt 更新）后下一轮自动恢复。
 		if row.NeedsRelogin || rec.isRevoked() || shiftEvidenceInvalid(failedAt[st.UID], row) {
-			b.clearBorrow(st.UID)
+			b.clearBorrowOnly(st.UID)
+			// 凭据已吊销比「官方占用」更精确：冻结位保留，展示态用 revoked。
 			b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked)
 			s.Revoked++
 			continue
@@ -780,7 +799,7 @@ func (b *shiftBorrower) scanOnce() {
 		// 上次网关 401 判失效的 AT 未换新：继续冻结等待 Shift 重登/续期，防同 AT 反复 401。
 		if failedAT := b.pool.ShiftFailedAT(st.UID); failedAT != "" {
 			if failedAT == row.AccessToken {
-				b.clearBorrow(st.UID)
+				b.clearBorrowOnly(st.UID)
 				b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked)
 				s.Revoked++
 				continue
@@ -789,7 +808,10 @@ func (b *shiftBorrower) scanOnce() {
 		}
 		// 令牌已过期：绝不注入。回退面板自有凭据，等 Shift 续期后下一轮跟上。
 		if row.tokenExpired(now) {
-			b.clearBorrow(st.UID)
+			b.clearBorrowOnly(st.UID)
+			if !officialFreeze {
+				b.pool.SetShiftState(st.UID, pool.ShiftStateRevoked) // 失效 AT 不参与，冻结等待重登/续期
+			}
 			s.Expired++
 			continue
 		}
@@ -802,24 +824,10 @@ func (b *shiftBorrower) scanOnce() {
 		}
 		// 借用态随 AT 同步透出到 Status，面板账号行实时可见。
 		b.pool.SetShiftBorrowed(st.UID, true)
+		if !officialFreeze {
+			b.pool.SetShiftState(st.UID, pool.ShiftStateNormal)
+		}
 		s.Borrowed++
-		// 只有当前唯一活跃的官方客户端账号才冻结；历史交接快照归普通借用。
-		freeze := b.cfg.Pool.ShiftBorrow.FreezeOnOfficialOwner && st.UID == officialUID
-		state := pool.ShiftStateNormal
-		if freeze {
-			state = pool.ShiftStateOfficial
-		}
-		if b.pool.SetShiftHeld(st.UID, freeze) {
-			if freeze {
-				log.Printf("Shift 借用 %s：官方客户端正在使用，已冻结该号全部上游操作", st.UID)
-			} else {
-				log.Printf("Shift 借用 %s：官方占用解除，已解冻", st.UID)
-			}
-		}
-		b.pool.SetShiftState(st.UID, state)
-		if freeze {
-			s.Frozen++
-		}
 	}
 
 	b.mu.Lock()
@@ -834,15 +842,25 @@ func boolInt(v bool) int {
 	return 0
 }
 
+// clearBorrow 清除借用态 + 冻结态，仅用于账号真正移除/解绑。
 func (b *shiftBorrower) clearBorrow(uid string) {
+	b.clearBorrowOnly(uid)
+	b.pool.SetShiftHeld(uid, false)
+	b.pool.SetShiftState(uid, "")
+}
+
+// clearBorrowOnly 只清借用态，绝不碰冻结态。
+//
+// 迁移期官方持有号的 AT 不会自动续期：AT 过期/缺失时不能因为「借不到令牌」
+// 就解冻——该号仍归官方客户端，参与调用一次就可能撞 family revoke 并吊销
+// 整条凭据。冻结由 scanOnce 按 Shift 归属独立同步，与 AT 有效性解耦。
+func (b *shiftBorrower) clearBorrowOnly(uid string) {
 	a := b.pool.AuthByUID(uid)
 	if a != nil && a.BorrowedAccessTokenValue() != "" {
 		a.ClearBorrowedAccessToken()
 		log.Printf("Shift 借用 %s：账号库无有效令牌（缺失/过期/吊销），已回退面板自有凭据", uid)
 	}
 	b.pool.SetShiftBorrowed(uid, false)
-	b.pool.SetShiftHeld(uid, false)
-	b.pool.SetShiftState(uid, "")
 }
 
 // loadShiftAccounts 只读 accounts.json；兼容顶层数组与 {"accounts":[...]} / {"items":[...]}。
@@ -1060,13 +1078,9 @@ func activeOfficialUID(owners map[string]shiftOwnerRecord, rows map[string]shift
 		if !rec.isOfficialCandidate() {
 			continue
 		}
-		row, inRows := rows[uid]
-		if rows != nil && !inRows {
-			continue // 账号已从 Shift 账号库消失，不能算活跃占用
-		}
-		if inRows && row.NeedsRelogin {
-			continue
-		}
+		// 归属记录是冻结的权威源：即使账号行缺失/AT 过期/迁移期不续期，
+		// 只要 Shift 记录该号归官方客户端，就必须冻结。账号行只用于并列排序。
+		row := rows[uid]
 		if best == "" || rec.UpdatedAt > bestAt ||
 			(rec.UpdatedAt == bestAt && (row.LastUsedAt > bestLast ||
 				(row.LastUsedAt == bestLast && uid < best))) {
