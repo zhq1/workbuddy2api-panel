@@ -535,7 +535,10 @@ function rateLimitRowsHtml(rows, now, realm) {
     const m = rateLimitMeta(row, now);
     const alt = fallbackTargetFor(m.model, realm);
     const route = alt ? '<span class="fb">⤳ 已路由至 ' + esc(alt) + '</span>' : '';
-    const title = alt ? m.title + '；已自动改道到 ' + alt : m.title;
+    // 来源标注：Shift 只读快照的限流行带 reason（「来自 WorkBuddy」），
+    // 让运维区分「网关自己撞到的限流」与「Shift 侧已观测到的限额」。
+    const reason = row && row.reason ? '\n' + row.reason : '';
+    const title = (alt ? m.title + '；已自动改道到 ' + alt : m.title) + reason;
     return '<div class="rate-limit ' + (m.kind === 'model_unavailable' ? 'model-unavailable' : '') +
       '" title="' + esc(title) + '"><b>' + esc(m.model) + '</b><span>' + esc(m.detail) + '</span>' +
       route + '</div>';
@@ -1009,6 +1012,15 @@ function renderAccounts(list) {
       credTip += '\n实测单价（credits/1K）：\n' + costs.map(c =>
         '  ' + c.model + '：' + (c.cost_per_1k <= 0 ? '免费' : c.cost_per_1k)
         + (c.win_tokens ? '（本窗口 ' + c.win_tokens + ' tok）' : '')).join('\n');
+    }
+    // Shift 只读展示补充：借用号的账户状态/积分/模型限额直接取 Shift 快照。
+    // tooltip 列出来源与凭据时间，避免与网关自身缓存混淆；不改变任何按钮行为。
+    if (s.shift_display) {
+      const sd = s.shift_display;
+      credTip += '\n' + (sd.source || '来自 WorkBuddy') + '：账户状态/积分优先取 Shift 只读快照';
+      if (sd.expires_at) credTip += '\n凭据到期：' + fmtLocalDateTime(sd.expires_at);
+      if (sd.last_used_at) credTip += '\n最近使用：' + fmtLocalDateTime(sd.last_used_at) +
+        (sd.last_used_client ? '（' + sd.last_used_client + '）' : '');
     }
     // Shift 凭据只读借用：借用中但未因官方占用冻结的号，单独打标签让账户池
     // 前端可见「这个号在用 Shift 的 AT、网关零刷新请求」。冻结号上面的标签
