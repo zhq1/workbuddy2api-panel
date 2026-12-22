@@ -2,13 +2,17 @@
   "listen": "127.0.0.1:8766",
   "api_key": "test_key",
   "state_file": "./data/state.json",
+  "auth_dir": "./auths",
   "dns_servers": [],
   "server": {
     "read_timeout": "300s",
     "shutdown_timeout": "30s",
-    "max_payload_bytes": 67108864
+    "max_payload_bytes": 67108864,
+    "head_keepalive": "1500ms",
+    "pseudo_stream": false
   },
   "panel": {
+    "path": "/panel",
     "package_detail_limit": 5,
     "poll_interval_sec": 0
   },
@@ -77,6 +81,8 @@
     "include_disabled_in_tasks": false,
     "balance_refresh_jitter_permill": 0,
     "task_sweep_jitter_permill": 0,
+    "task_sweep_enabled": true,
+    "task_sweep_minutes": 15,
     "makeup_cards_per_round": 0,
     "window_probe_enabled": true
   },
@@ -86,7 +92,9 @@
     "billing_base": ""
   },
   "cn": {
-    "chat_base": ""
+    "chat_base": "",
+    "billing_base": "",
+    "billing_fallback": []
   },
   "upstream": {
     "timeout_seconds": 120,
@@ -143,6 +151,8 @@
     "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 模型白名单（issue #68），条目语法同 hidden；空数组 = 不启用（默认放行全部）；非空时仅白名单内模型可列出与调用，与 hidden 共存取交集。bare_realm: 裸名（不带 cn:/global: 前缀）的域偏好（issue #320），三档：留空/cn=固定走 cn（默认，现状）；global=global 有健康号且该域目录确有这个模型才走，否则回 cn；auto=两域目录都已知时按可接号数取多、平手回 cn。目录未知的域不参与，宁可回 cn 也不打没有该模型的域（上游回请求级 4xx 不换号）。merge_aliases_in_usage: 统计层模型别名归并，默认 false；开启后用量页/模型窗口额度把 aliases 的客户端名并到真实模型（只改报表口径，不动路由），保存即热生效。",
     "hidden": [],
     "allowed": [],
+    "aliases": [],
+    "routes": [],
     "bare_realm": "",
     "merge_aliases_in_usage": false
   },
@@ -181,14 +191,23 @@
     "idle_weight_max": 5.0,
     "prefer_expiring": true,
     "expiring_today_first": false,
+    "expiring_first_days": 1,
     "expiring_soon": "168h",
     "account_priority": {},
     "account_share": {},
     "cost_explore_interval": "30m",
     "balance_window": "1h",
     "credit_floor": 100,
+    "credit_floor_max_rate": 0,
+    "daily_credit_limit": 0,
+    "min_dispatch_interval": "0",
+    "min_dispatch_jitter": "0",
+    "dispatch_max_wait": "2s",
     "model_quota_skip_percent": 0,
     "reserve_credits": 10,
+    "reserve_credits_soft": 0,
+    "reserve_credits_by_realm": {},
+    "reserve_credits_by_uid": {},
     "model_fallback": {},
     "_comment_quotascan": "主动配额扫描：真计费请求（每条线一次最小对话），默认关闭。只扫每个账号近期实测过的模型，每轮最多 quota_scan_batch 条。",
     "quota_scan_enabled": false,
@@ -209,6 +228,10 @@
       "proc_match": ""
     },
     "_comment_shift_borrow": "账户池『Shift 凭据只读借用』（默认开启，改完需重启）：同一账号不要让两个程序各自刷新令牌。开启后面板只读 Shift 的 accounts.json，按 uid 借用当前 access_token 发请求；面板不持有可刷新凭据，借用号的 refresh 请求恒为 0，借来的令牌绝不写进 auths/ 或 Shift 目录。Shift 找不到该 uid 时回退面板自有 auths/ 账号（原有添加账号流程不变）。enabled=false 完全关闭、回到旧模式。shift_dir 留空按平台默认 ~/.workbuddy-shift；accounts_file/owner_file/links_file 留空用 <shift_dir> 下默认文件名（分别存 AT/uid、owner 归属、accountId→uid 映射）。scan_interval_seconds 默认 30（合法 5~3600），是全量评估周期；另有 5 秒 stat 探测（只比对 mtime/size，内容未变不读盘）与内存态到期判定（令牌在 expiresAt 到期前 30 秒即停借回退），全程零上游请求；Shift 续期后新 AT 数秒内跟上。freeze_on_official_owner 默认 true：owner=official_client 时冻结该号全部上游操作（与 desktop_detect 同效果），关闭后只借用不冻结。 align_client_identity/align_auto_sync 默认 true（仅启用借用时生效）：借用号出站对齐 Shift；自动同步会从本地 Shift 安装与源码仓库更新 UA/rustls 档案。shift_app_path/align_sync_base_url 可选覆盖本地安装路径/源码 raw 地址（留空自动探测/GitHub raw main）。",
+    "refresh_owner_gate": {
+      "enabled": true,
+      "shift_dir": ""
+    },
     "shift_borrow": {
       "enabled": true,
       "shift_dir": "",
@@ -216,6 +239,9 @@
       "owner_file": "",
       "links_file": "",
       "scan_interval_seconds": 30,
+      "credit_snapshot_enabled": true,
+      "credit_snapshot_max_age_minutes": 30,
+      "credit_snapshot_file": "",
       "freeze_on_official_owner": true,
       "align_client_identity": true,
       "align_auto_sync": true,
@@ -250,7 +276,16 @@
     "min_healthy_cn": 1,
     "min_healthy_global": 0,
     "pool_pct_threshold": 0,
-    "pool_pct_models": ""
+    "pool_pct_models": "",
+    "breaker_threshold": 0,
+    "clear_ticks": 2,
+    "for_ticks": 2,
+    "interval_seconds": 30,
+    "recover_healthy": 1,
+    "secret": "",
+    "send_resolve": false,
+    "startup_grace_seconds": 30,
+    "timeout_seconds": 5
   },
   "watchdog": {
     "_comment": "上游目录改版监控：定期对 /v1/models 结果取指纹，模型新增/下线或能力字段变动时经 alerting.webhook_url 通知。默认关闭——只在想第一时间知道上游改了目录时开。",
