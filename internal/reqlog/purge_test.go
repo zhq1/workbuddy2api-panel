@@ -11,7 +11,7 @@ import (
 //
 // 关键在「之后照常写入」：清空是关文件再删，若不清 w.day/path，下一条事件会往
 // 已删除的 inode 里追加——文件在磁盘上已不可见，日志从此静默丢失（prune 当初跳过
-// 当前文件就是躲这个坑）。这里钉住「清空后新事件仍能读出来」。
+// 当前文件就是为规避此问题）。这里钉住「清空后新事件仍能读出来」。
 func TestPurgeClearsArchiveAndKeepsWriting(t *testing.T) {
 	dir := t.TempDir()
 	r := New(Config{Enabled: true, Dir: dir, MaxBytes: 1 << 20, RetentionDays: 7})

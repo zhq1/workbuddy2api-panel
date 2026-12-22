@@ -43,7 +43,7 @@ const (
 
 // checkinFailureMarkers 「这次没签成」的硬词。只有这些词能压过 already：
 // 「签到失败，已签到天数不足 7 天」同时含「失败」和「已签到」，语义是失败，
-// 不能被 already 抢走（同类项目踩过的坑，判定顺序必须 failed 先于 already）。
+// 不能被 already 抢走（同类项目出现过的问题，判定顺序必须 failed 先于 already）。
 var checkinFailureMarkers = []string{"失败", "fail", "not started", "未开启", "不支持"}
 
 // isAlreadyCheckinMsg 文案是否表示「今天已签到」：含「已签到」类词，且不含失败硬词。

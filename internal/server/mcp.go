@@ -570,7 +570,7 @@ func prettyJSON(v any) string {
 	return string(b)
 }
 
-// mcpTools 工具面。描述写清楚「值多少钱、有什么坑」，模型据此自己就能选对参数——
+// mcpTools 工具面。描述写清楚「值多少钱、有什么风险」，模型据此自己就能选对参数——
 // 少一次试错就少花一次积分。
 func (h *Handler) mcpTools() []map[string]any {
 	tools := []map[string]any{

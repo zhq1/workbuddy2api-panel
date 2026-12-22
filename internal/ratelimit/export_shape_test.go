@@ -9,7 +9,7 @@ import (
 // 导出包是「提交上游」的载体，格式坏掉没人会发现（它只在页面上下载一次）。
 // 这里锁住几处形状：口径依据、逐行额度、降级链、以及配置片段的代码围栏。
 //
-// 围栏那一条是踩过的坑：早先把三个反引号写成了「反引号 + ~」，渲染出来是一行
+// 围栏那一条是曾出现的问题：早先把三个反引号写成了「反引号 + ~」，渲染出来是一行
 // 「反引号~yaml」，上游拿到的配置片段根本不是 YAML。
 func TestBundleMarkdownShape(t *testing.T) {
 	p := Policy{Preset: "balanced", Default: Normalize(ModelLimit{

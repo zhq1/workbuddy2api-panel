@@ -413,7 +413,7 @@ func (p *Pool) SetAccountPriority(m map[string]int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.accountPriority = m
-	// 静默失败是这类配置最坑的形态：uid 打错/字段名写错都不报错，只是"没生效"。
+	// 静默失败是这类配置最隐蔽的问题：uid 打错/字段名写错都不报错，只是"没生效"。
 	// 打一行键数，配合逐号状态里的 priority 字段（面板 /panel/api/accounts）即可
 	// 自证配置被读到且被匹配上。
 	if len(m) > 0 {

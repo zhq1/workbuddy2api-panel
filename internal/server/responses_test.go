@@ -936,7 +936,7 @@ func driveStream(t *testing.T, meta *responsesMeta, frames ...string) string {
 }
 
 // TestResponsesToolContractDetails 三条工具契约细节（对照 ithtelab/workbuddy-manager 的
-// docs/namespace-compat.md，都是别人实测踩过的坑）：
+// docs/namespace-compat.md，均为他人实测发现的问题）：
 //  1. namespace 子工具与顶层重名时不能丢弃 —— 重名者按稳定后缀改名，回程还原客户端原名，
 //     出站方向（历史 function_call 与 tool_choice）反向映射成扁平名；
 //  2. custom 载荷只有 {"input":"<string>"}（或裸 JSON 字符串）算可信，其余不当可执行调用；

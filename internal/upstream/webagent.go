@@ -6,7 +6,7 @@
 //   - 桌面身分发 /v2/chat/completions：不计数（能点亮 growth 连登，但拿不到每日积分）；
 //   - 只发 /v2/report：同样不计数（同上，连登会涨、积分不动）；
 //   - 只建会话不接沙箱：会话永远停在 CREATING/working，零输出，也不算一次有效对话
-//     （上游 issue #90 抓到的就是这个坑）。
+//     （上游 issue #90 发现的正是此问题）。
 //
 // 网页端真实链路（本文件实现的全部）：
 //
@@ -499,7 +499,7 @@ func (c *Client) RunWebAgentTurn(ctx context.Context, a *auth.Auth, id string, s
 //
 // 注意 Authorization 用的是**沙箱 token**（sess.Token），不是账号 access token：
 // 用账号 token 会 401 `12801:鉴权失败`，而 SSE 通道照样 200——这是本实现第一次
-// 落地时踩的坑（见文件头第 1 条）。
+// 实现时遇到的问题（见文件头第 1 条）。
 func (c *Client) acpPost(ctx context.Context, a *auth.Auth, sess WebSession, connID string, rid int, method string, params any) error {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
 	if err != nil {

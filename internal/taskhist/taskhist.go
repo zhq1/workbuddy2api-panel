@@ -445,7 +445,7 @@ const redacted = "[redacted]"
 // SanitizeNote 把上游原文压成一行安全的短说明。
 //
 // 三条都要做，缺一条就会漏：
-//   - 压空白：note 是一行，换行会把 JSONL 读侧的行切分搞乱；
+//   - 压空白：note 是一行，换行会打乱 JSONL 读侧的行切分；
 //   - 打码：401 正文带 Authorization 很常见；
 //   - 按 rune 截断：按 byte 截会切出半个 UTF-8 序列，前端显示成乱码方块。
 func SanitizeNote(text string) string {

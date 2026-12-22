@@ -817,7 +817,7 @@ process.stdout.write(JSON.stringify({
 
 // 用量时序图的柱体类名不得叫 bar：账号池的积分条是 .bar{height:3px}，而 SVG2 里
 // height 是 rect 的 CSS 几何属性——同名类会把每根柱子压成 3px 高，图看起来"没数据"。
-// 这个坑只能在浏览器里看出来，所以在这里钉住类名。
+// 此问题只能在浏览器中发现，所以在这里钉住类名。
 func TestAppJSUsageChartBarClass(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

@@ -11,7 +11,7 @@ func bareHdrKey() string { return sanitizeBareHdrProbe }
 
 // TestBareHdrProbeMatchesRegex 预检与正则必须等价。
 //
-// 踩过的坑：探针手抄自正则时抄错了一个词（"…-hdr" vs "…-header"），预检永远判假，
+// 曾出现的问题：探针手抄自正则时抄错了一个词（"…-hdr" vs "…-header"），预检永远判假，
 // 整条净化被静默跳过，而所有既有测试仍然全绿——它们测的是正则本身，不是预检。
 func TestBareHdrProbeMatchesRegex(t *testing.T) {
 	if sanitizeBareHdrProbe == "" {

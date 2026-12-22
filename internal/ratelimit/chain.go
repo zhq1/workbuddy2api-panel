@@ -140,7 +140,7 @@ func autoChain(realm, model string, rates map[string]string, candidates []string
 		return others[i].name < others[j].name
 	})
 	// 自动链只留一个「付费兜底」，避免把一次请求在多个收费档之间来回搬运
-	// （每搬一次都是一次真实的积分支出）。所以零倍率最多占 maxChainSteps-1 个坑：
+	// （每搬一次都是一次真实的积分支出）。所以零倍率最多占 maxChainSteps-1 个名额：
 	// 否则 4 个免费档正好填满链长时付费档永远进不来（而目标模型自己若是零倍率，
 	// 会少一个候选，反而有兜底——表现成「只有某个模型没有兜底」）。
 	zeroCap := maxChainSteps

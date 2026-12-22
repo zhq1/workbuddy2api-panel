@@ -11,7 +11,7 @@ import (
 //
 // 只读展示：写入在 scheduler（见 internal/taskhist）。默认 200 条、上限 1000。
 // 有 uid/task 过滤时先全量取回再筛——先截断再过滤会让筛选结果看起来像历史缺失，
-// 这条坑在 creditHistory 上已经踩过一次。
+// 此问题在 creditHistory 上已出现过一次。
 func (p *Panel) taskHistory(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Tasks == nil {
 		writeErr(w, http.StatusNotImplemented, "task history not available")

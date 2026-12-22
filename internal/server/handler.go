@@ -4121,7 +4121,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		//   - 业务码 12153（refresh 端点/应用层明说 offline session 失效）→ 一次即禁。
 		//   - 网关 401 invalid_token（APISIX HTML 页，无业务信封）→ **连续阈值** 才禁。
 		//     理由同 pool.NoteSessionDead 的误杀复盘：边缘节点抖动也会回 401 HTML，
-		//     一次就禁会在上游抖一下时把整池打光（这个坑本项目踩过一次）。死号在阈值
+		//     一次就禁会在上游抖一下时把整池打光（此问题本项目曾出现过一次）。死号在阈值
 		//     内仍会被选中重试，但最多 3 次即出池，不再每请求刷 401。
 		if uerr != nil && upstream.IsGatewayUnauthorized(uerr.Status, body) {
 			// 先 refresh 求证再计死：网关 401 有两种成因，响应体完全一样（APISIX/

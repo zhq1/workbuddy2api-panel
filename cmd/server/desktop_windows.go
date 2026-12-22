@@ -155,7 +155,7 @@ var currentTray *trayState
 func setDpiAwareness() {
 	const perMonitorAwareV2 = ^uintptr(3)
 	// 这里必须主动 LoadDLL：进程刚启动时 user32 可能还没加载，
-	// GetModuleHandle 会失败，直接落到系统级感知（多显示器缩放下菜单会发虚）。
+	// GetModuleHandle 会失败，直接落到系统级感知（多显示器缩放下菜单显示模糊）。
 	dll, err := windows.LoadDLL("user32.dll")
 	if err == nil {
 		if proc, err := dll.FindProc("SetProcessDpiAwarenessContext"); err == nil {
@@ -169,10 +169,10 @@ func setDpiAwareness() {
 
 // prepareDesktopUI 在 main 最开头调用：双击 exe 时不再弹 cmd，日志改写到用户目录，
 // 否则窗口隐藏后启动失败信息无从查看。发布包还会在链接期用 -H=windowsgui 彻底
-// 避免控制台一闪而过；这里再调用 FreeConsole 兼顾直接 go build 出来的 exe。
+// 避免控制台窗口短暂闪现；这里再调用 FreeConsole 兼顾直接 go build 出来的 exe。
 func prepareDesktopUI() {
 	// 必须在创建任何窗口之前设置，否则原生托盘菜单会被 Windows 按 DPI 虚拟化
-	// 缩放成位图，字体发虚。Win10 1607+ 走 PerMonitorV2，旧系统回退到系统级感知。
+	// 缩放成位图，字体模糊。Win10 1607+ 走 PerMonitorV2，旧系统回退到系统级感知。
 	setDpiAwareness()
 
 	if os.Getenv("WB2A_CONSOLE") == "" {

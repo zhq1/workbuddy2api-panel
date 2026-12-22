@@ -109,7 +109,7 @@ func webTestAuth() *auth.Auth {
 // TestCreateWebConversationUsesWebIdentity 建会话必须用网页身份的请求头与请求体。
 //
 // 反向代价：混用桌面端指纹（WorkBuddy UA + X-Requested-With）会让上游把两个前端
-// 的流量糊成一个，两边都不像——这是本仓库反复踩过的坑（见 headers.go 的注释史）。
+// 的流量糊成一个，两边都不像——这是本仓库反复出现的问题（见 headers.go 的注释史）。
 func TestCreateWebConversationUsesWebIdentity(t *testing.T) {
 	f := newACPFake(t)
 	c := &Client{HTTP: f.srv.Client(), ChatBaseCN: f.srv.URL}

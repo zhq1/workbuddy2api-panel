@@ -1,5 +1,5 @@
 // tlsfingerprint_live_test.go 用**生产代码路径**对真实上游做 TLS 握手，
-// 确认指纹复刻没有把生产流量搞挂。
+// 确认指纹复刻未导致生产流量异常。
 //
 // 跑法：WB2A_LIVE=1 go test ./internal/upstream -run TestLiveTLSHandshake -v
 //

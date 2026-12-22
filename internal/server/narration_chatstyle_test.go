@@ -10,7 +10,7 @@ import (
 // chatBody 角色扮演客户端的请求形态：声明了工具、历史里有过工具轮（所以 narration 的
 // 「这是 agent 会话」判据成立），但最后一跳是用户发言。
 //
-// 这个夹具不是随便挑的：toolOnly 那条救援要求「最后一条消息是工具结果」，
+// 这个夹具经过刻意选择：toolOnly 那条救援要求「最后一条消息是工具结果」，
 // narration 只要求「历史里任意一处有工具轮」，两者在真实会话里不是同一批请求。
 // 用 toolLoopBody 测会把 narration 的假阳性记成 toolOnly 的账（实测确实如此）。
 const chatBody = `{"model":"cn:deepseek-v4.1-flash","max_tokens":8192,` +

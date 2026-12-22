@@ -94,7 +94,7 @@ var officialHeaderSpelling = map[string]string{
 //   - `content-length` 不被跳过 → 与真实长度重复发送
 //   - `accept-encoding` 被判为未设置 → Transport 自己再补一个 gzip
 //
-// 逐名映射恰好避开全部三个坑：官方那六个的拼写本来就是 canonical 形式，
+// 逐名映射恰好规避全部三个问题：官方那六个的拼写本来就是 canonical 形式，
 // 表里写的就是原样值。这也是本方案与"无差别小写"最本质的区别。
 func normalizeHeaderSpelling(req *http.Request) *http.Request {
 	if req == nil || len(req.Header) == 0 {

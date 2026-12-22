@@ -98,9 +98,9 @@ func TestChainAutoCheap(t *testing.T) {
 }
 
 // 自动链是「零倍率优先 + 一个付费兜底」，不是「凑满链长就停」：CN 目录里
-// deepseek-v4.1-flash（付费）能看到 4 个零倍率模型，4 个坑全被免费档占满时
-// 付费兜底就没了；其它模型自己占一个零倍率坑，反而还有兜底——表现成「只有
-// 这个模型没有兜底」。零倍率最多占 maxChainSteps-1 个坑，给付费档留一个。
+// deepseek-v4.1-flash（付费）能看到 4 个零倍率模型，4 个名额全被免费档占满时
+// 付费兜底就没了；其它模型自己占一个零倍率名额，反而还有兜底——表现成「只有
+// 这个模型没有兜底」。零倍率最多占 maxChainSteps-1 个名额，给付费档留一个。
 func TestChainAutoKeepsPaidFallbackAtCap(t *testing.T) {
 	l := Normalize(ModelLimit{ChainMode: ChainAuto})
 	rates := map[string]string{

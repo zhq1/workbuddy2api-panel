@@ -257,7 +257,7 @@ func dialFor(t *testing.T, fp string) func(addr string) (net.Conn, error) {
 	d := newDialer()
 	// ServerName 显式给域名：listener 在 127.0.0.1，若让 newTLSDialer 从地址
 	// 里取 host，SNI 会变成 IP，uTLS 按 RFC 不发 SNI 扩展 → ClientHello 少一项，
-	// JA3/JA4 必然对不上（这个坑第一次跑测试时就被抓到了）。
+	// JA3/JA4 必然对不上（此问题在首次运行测试时即被发现）。
 	cfg := &tls.Config{InsecureSkipVerify: true, ServerName: "www.workbuddy.cn"}
 	tlsDial := newTLSDialer(d, cfg, fp)
 	return func(addr string) (net.Conn, error) {

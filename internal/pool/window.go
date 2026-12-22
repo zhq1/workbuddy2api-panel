@@ -263,7 +263,7 @@ func (p *Pool) pruneWindowsLocked(now time.Time) {
 	}
 	// 刻意不把空表置 nil：本函数在 ScheduleModelWindow 的写锁内、紧接着 map 赋值
 	// 调用，置 nil 会让那次赋值 panic（nil map）。空 map 与 nil map 在读取侧等价
-	// （range/len/查表都安全），不值得为省一个 map header 埋这个坑。
+	// （range/len/查表都安全），不值得为省一个 map header 引入此隐患。
 }
 
 // loadWindowsLocked 从持久化记录恢复窗口表（惰性剔除过期太久与结构破损条目）。

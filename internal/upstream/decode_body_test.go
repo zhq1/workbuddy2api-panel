@@ -23,7 +23,7 @@ const decodeTestJSON = `{"code":0,"msg":"OK","data":{"hello":"world"}}`
 
 // encodeWith 按 (header 声明的编码, 实际压缩方式) 造响应体。
 //
-// 注意 deflate 的坑：RFC 7230 说 `deflate` = zlib 包装，但相当多的服务端
+// 注意 deflate 的已知问题：RFC 7230 说 `deflate` = zlib 包装，但相当多的服务端
 // 直接发裸 flate。两种都必须能解，而 Header 里写的都是 `deflate`。
 func encodeWith(t *testing.T, mode string) (headerEnc string, body []byte) {
 	t.Helper()

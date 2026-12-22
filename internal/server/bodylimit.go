@@ -7,7 +7,7 @@
 // 真实会话（长会话多图 base64 实测在几 MB 量级），只当护栏，不当内容策略。
 //
 // 超限时的两个动作缺一不可：先排空有限字节、再回 413。直接 return 会让 net/http 关掉
-// 连接，客户端往往只看到 connection reset，看不到那份 413（hub #799 的同款坑）。
+// 连接，客户端往往只看到 connection reset，看不到那份 413（hub #799 的同类问题）。
 package server
 
 import (

@@ -947,7 +947,7 @@ func TestUpstreamUserAgentConfig(t *testing.T) {
 	}
 }
 
-// TestLoadConfigPathIsDirectory config 路径是目录时给出可操作提示（Docker bind mount 陷阱）。
+// TestLoadConfigPathIsDirectory config 路径是目录时给出可操作提示（Docker bind mount 已知问题）。
 // 复现：compose 挂载 ./config.json 但宿主机缺该文件 → Docker 创建同名目录 → 启动失败。
 // 旧行为只报 "read config: ... Incorrect function" 之类晦涩错误，无从排查。
 func TestLoadConfigPathIsDirectory(t *testing.T) {

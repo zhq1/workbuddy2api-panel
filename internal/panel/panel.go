@@ -1461,7 +1461,7 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	// checkin_state 是「这次签到到底发生了什么」的权威答复，四态见 upstream.CheckinState：
 	// checked（本次真签到、上游发了积分）/ already（今天早就签过、一个积分都没发）/
 	// pending（上游处理中，可稍后重试）/ failed。前端据此出文案与配色——只凭
-	// checkin_done 会把 already 和 checked 说成同一句话（同类项目 hub#875 的坑）。
+	// checkin_done 会把 already 和 checked 说成同一句话（同类项目 hub#875 的已知问题）。
 	checkinState := ""
 	checkinCredit, checkinCreditKnown := 0, false
 	// 企业版无签到体系（上游 400 code 10001「企业账号不支持该操作」）：不发起该调用，

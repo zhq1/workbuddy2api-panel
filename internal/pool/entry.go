@@ -421,7 +421,7 @@ type entry struct {
 	// 0% 慢的号只分到零星请求。整体 tok/s 被慢号拖到 34。
 	//
 	// 为什么用 EWMA 而不是「累计平均」：weightOfScaled 里删掉的「成功率 ×3」因子
-	// 正是死在这个坑上（errTotal 终身累计 ⇒ 早期出错的号被永久压权、永不恢复）。
+	// 正因此问题导致（errTotal 终身累计 ⇒ 早期出错的号被永久压权、永不恢复）。
 	// EWMA 只记近期表现，账号变快后权重会自己爬回来。alpha=0.3 时约 10 个样本
 	// 就把旧值权重压到 3% 以下。
 	//
@@ -826,7 +826,7 @@ type stateModelOff struct {
 }
 
 // stateModelCost 单个 (账号, 模型) 的成本观测持久化记录，与运行态 modelCostEntry
-// 同构（单一表示，内存与落盘不搞两套）。
+// 同构（单一表示，内存与落盘采用同一套）。
 type stateModelCost struct {
 	CostPer1k      float64   `json:"cost_per_1k"`
 	LastSeen       time.Time `json:"last_seen"`

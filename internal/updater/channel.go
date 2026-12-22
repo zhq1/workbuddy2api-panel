@@ -177,7 +177,7 @@ func (m *Manager) channelLabels() (channel, proxyHost string) {
 	case !s.ProxyFromEnv:
 		proxyHost = ""
 	default:
-		// 走环境变量：这里如实说「按环境变量」，不猜测具体是哪条 —— 猜错比不写更坑。
+		// 走环境变量：这里如实说「按环境变量」，不猜测具体是哪条 —— 猜测错误比不记录更糟。
 		proxyHost = ""
 	}
 	switch {
