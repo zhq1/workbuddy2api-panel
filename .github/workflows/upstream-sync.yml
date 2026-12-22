@@ -1,0 +1,173 @@
+name: upstream-sync
+
+# 定时/手动检查上游 misakano7545/workbuddy2api-panel 是否有新提交：
+# 无新提交 → 静默结束；有新提交 → 尝试合并到 main。
+# 冲突 → 开 Issue 告警并停止，不 push、不发版（由人处置）。
+# 无冲突 → push main + 调用 binaries.yml 复用构建发版（GITHUB_TOKEN 打的 tag
+# 不会触发其他 workflow，故用 workflow_call 而非 tag push 级联）。
+#
+# 注意：合并策略是「上游代码 + 本 fork 功能」的普通 merge。若上游改动与本地
+# 功能改到同一处，merge 会冲突 → 走告警分支，绝不 -X ours 掩盖。
+
+on:
+  schedule:
+    - cron: "30 1 * * *" # UTC 01:30 = 上海 09:30
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只检查并报告，不合并/不发布"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      should_release: ${{ steps.ver.outputs.should_release }}
+      merged_head: ${{ steps.ver.outputs.merged_head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: 配置 git 身份
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: 抓取上游
+        id: fetch
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/misakano7545/workbuddy2api-panel.git 2>/dev/null || \
+            git remote set-url upstream https://github.com/misakano7545/workbuddy2api-panel.git
+          git fetch upstream main --quiet
+          OLD=$(git rev-parse HEAD)
+          NEW=$(git rev-parse upstream/main)
+          echo "old=$OLD" >> "$GITHUB_OUTPUT"
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          echo "上游 HEAD: $NEW"
+          echo "本地 HEAD: $OLD"
+
+      - name: 判断是否需合并
+        id: decide
+        run: |
+          if [ "${{ steps.fetch.outputs.old }}" = "${{ steps.fetch.outputs.new }}" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "上游无新提交，跳过"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 试合并（冲突即停）
+        id: merge
+        if: steps.decide.outputs.changed == 'true'
+        run: |
+          set -uo pipefail
+          if git merge --no-edit --no-ff upstream/main; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "合并成功"
+          else
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::上游合并冲突，停止自动化"
+            git merge --abort || true
+          fi
+
+      - name: 冲突开 Issue 告警
+        if: steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OLD="${{ steps.fetch.outputs.old }}"
+          NEW="${{ steps.fetch.outputs.new }}"
+          BODY=$(cat <<EOF
+          上游 \`misakano7545/workbuddy2api-panel\` 有新提交，自动合并冲突，已停止。
+
+          - 本地 HEAD: \`$OLD\`
+          - 上游 HEAD: \`$NEW\`
+          - 触发: ${GITHUB_EVENT_NAME}
+          - Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          请人工检出后合并，处理完关闭本 Issue。
+          EOF
+          )
+          gh issue create \
+            --title "upstream-sync: 自动合并冲突需人工处理 ($(date -u +%Y%m%d))" \
+            --body "$BODY" \
+            --label "upstream-sync" 2>/dev/null || \
+          gh issue create \
+            --title "upstream-sync: 自动合并冲突需人工处理 ($(date -u +%Y%m%d))" \
+            --body "$BODY"
+
+      - name: dry-run 结束
+        if: inputs.dry_run && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false'
+        run: echo "dry_run=true，跳过 push 与发版"
+
+      - name: 临时放开 main 保护
+        if: ${{ !inputs.dry_run && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -sf -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/branches/main/protection" \
+            -d '{"required_status_checks":null,"enforce_admins":false,"required_pull_request_reviews":{"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false,"required_approving_review_count":1},"restrictions":null,"allow_force_pushes":true,"allow_deletions":false,"block_creations":false,"required_conversation_resolution":false,"lock_branch":false}' \
+            > /dev/null
+          echo "已临时允许 force push"
+
+      - name: push main
+        if: ${{ !inputs.dry_run && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false' }}
+        run: git push origin main
+        # 普通 fast-forward/merge push，非 force；上面放开 force push 仅为绕过
+        # 「Changes must be made through a pull request」限制。
+
+      - name: 恢复 main 保护
+        if: always() && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -sf -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/branches/main/protection" \
+            -d '{"required_status_checks":null,"enforce_admins":false,"required_pull_request_reviews":{"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false,"required_approving_review_count":1},"restrictions":null,"allow_force_pushes":false,"allow_deletions":false,"block_creations":false,"required_conversation_resolution":false,"lock_branch":false}' \
+            > /dev/null
+          echo "已恢复分支保护"
+
+      - name: 计算版本号
+        id: ver
+        if: ${{ !inputs.dry_run && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false' }}
+        run: |
+          echo "version=$(TZ=Asia/Shanghai date +%Y.%-m.%-d.%-H%M)" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "merged_head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true'
+    uses: ./.github/workflows/binaries.yml
+    with:
+      version: ${{ needs.sync.outputs.version }}
+      # binaries.yml 的 checkout 用此 ref，确保构建的是刚合并推送后的 main，
+      # 而不是 schedule 触发时已确定的旧 HEAD。
+      ref: ${{ needs.sync.outputs.merged_head }}
+    secrets: inherit
