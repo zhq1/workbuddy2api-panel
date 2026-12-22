@@ -66,11 +66,15 @@ jobs:
       - name: 判断是否需合并
         id: decide
         run: |
-          if [ "${{ steps.fetch.outputs.old }}" = "${{ steps.fetch.outputs.new }}" ]; then
+          set -euo pipefail
+          # 不能用 hash 相等判断：本 fork 重写过历史，本地 HEAD 与上游永远不同。
+          # 正解：上游 HEAD 已是本地祖先 = 已合并过，跳过；否则有新提交需合并。
+          if git merge-base --is-ancestor "${{ steps.fetch.outputs.new }}" HEAD; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "上游无新提交，跳过"
+            echo "上游 HEAD 已是本地祖先，无新提交，跳过"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "上游有新提交，待合并"
           fi
 
       - name: 试合并（冲突即停）
@@ -87,31 +91,25 @@ jobs:
             git merge --abort || true
           fi
 
-      - name: 冲突开 Issue 告警
+      - name: 冲突告警
         if: steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          OLD: ${{ steps.fetch.outputs.old }}
+          NEW: ${{ steps.fetch.outputs.new }}
         run: |
-          OLD="${{ steps.fetch.outputs.old }}"
-          NEW="${{ steps.fetch.outputs.new }}"
-          BODY=$(cat <<EOF
-          上游 \`misakano7545/workbuddy2api-panel\` 有新提交，自动合并冲突，已停止。
-
-          - 本地 HEAD: \`$OLD\`
-          - 上游 HEAD: \`$NEW\`
-          - 触发: ${GITHUB_EVENT_NAME}
-          - Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-
-          请人工检出后合并，处理完关闭本 Issue。
-          EOF
-          )
+          # 告警不能把 workflow 弄成 failure：GITHUB_TOKEN 在无 Issues 权限的仓库
+          # 会 403，此时只留 warning + 日志，人工从 run 页能看到即可。
+          BODY="上游有新提交，自动合并冲突，已停止。本地 HEAD: $OLD；上游 HEAD: $NEW；Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}。请人工检出合并。"
+          echo "::warning::$BODY"
           gh issue create \
             --title "upstream-sync: 自动合并冲突需人工处理 ($(date -u +%Y%m%d))" \
             --body "$BODY" \
             --label "upstream-sync" 2>/dev/null || \
           gh issue create \
             --title "upstream-sync: 自动合并冲突需人工处理 ($(date -u +%Y%m%d))" \
-            --body "$BODY"
+            --body "$BODY" 2>/dev/null || \
+          echo "::warning::无法创建 Issue（GITHUB_TOKEN 无 issues 权限），请查看本 run 日志"
 
       - name: dry-run 结束
         if: inputs.dry_run && steps.decide.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false'
