@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/misakano7545/workbuddy2api-panel/internal/ramdisk"
 )
 
 const (
@@ -241,6 +243,8 @@ func CleanupStaleTempFiles(dir string, olderThan time.Duration) {
 			log.Printf("[updater] 已清扫更新残留文件 %s（修改于 %s）", name, info.ModTime().Format(time.RFC3339))
 		}
 	}
+	// 同步清扫内存盘隔离目录里的过期下载包（共享卷长期挂载时避免残留堆积）。
+	ramdisk.CleanupStale(olderThan)
 }
 
 // SetRestart installs the callback used after an update helper is ready.
@@ -578,7 +582,9 @@ func (m *Manager) fetchAsset(ctx context.Context, asset *releaseAsset) (string, 
 	}
 
 	dir := filepath.Dir(m.executable)
-	archiveFile, err := os.CreateTemp(dir, ".wb2api-release-*.zip")
+	// 下载包是流式大文件：有内存盘先落内存盘，校验通过后解压，避免整包写 SSD；
+	// 无内存盘或余量不足则透明回退程序目录，行为与旧版一致。
+	archiveFile, _, err := ramdisk.TempFile(dir, ".wb2api-release-*.zip", asset.Size)
 	if err != nil {
 		return "", func() {}, fmt.Errorf("创建下载临时文件: %w", err)
 	}

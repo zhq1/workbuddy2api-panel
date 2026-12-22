@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/misakano7545/workbuddy2api-panel/internal/ramdisk"
+
 	"github.com/misakano7545/workbuddy2api-panel/internal/cst"
 )
 
@@ -78,7 +80,7 @@ func (p *Panel) logsExportHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 先落盘到临时文件再整体回传：zip 是流式格式，边写边发时若中途出错，客户端会
 	// 拿到一个**看起来完整**的坏包（zip 目录在尾部）。先落盘能把失败变成 HTTP 500。
-	tmp, err := os.CreateTemp("", "panel-logs-*.zip")
+	tmp, _, err := ramdisk.TempFile("", "panel-logs-*.zip", 0)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建导出文件: "+err.Error())
 		return
