@@ -49,7 +49,10 @@ import (
 // appVersion 面板版本，透出到 /panel/api/overview。
 // 本地构建保持 dev。发布构建由 CI 用 -X 注入上海时间（2026.9.26.711），不跟上游 1.x。
 var appVersion = "dev"
-var appRepository = "misakano7545/workbuddy2api-panel"
+
+// 自动升级源指向本 fork 的公开 Releases（不再指上游仓库：
+// 上游发版与本 fork 功能不同，误指会把不兼容二进制升进来）。
+var appRepository = "zhq1/workbuddy2api-panel"
 
 // insecureKeyWarning 空 api_key = 完全不鉴权（httpauth.VerifyBearer 对空 key 恒放
 // 行），样例占位符 test_key = 人尽皆知的弱密钥；叠加非回环监听（显式配成
