@@ -55,16 +55,22 @@ func TestPublicReleaseAttributionArtifacts(t *testing.T) {
 }
 
 // 上游 remote 必须保留（只 fetch，不推送）。
+// 本地开发仓库保留 misakano；CI checkout 只恢复 origin，上游出处改由
+// TestPublicReleaseAttributionArtifacts 对 README/NOTICE 的断言覆盖。
 func TestPublicUpstreamRemotePreserved(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(findRepoRoot(t), ".git", "config"))
 	if err != nil {
 		t.Skipf("no .git/config: %v", err)
 	}
 	s := string(raw)
-	for _, need := range []string{"[remote \"misakano\"]", "[remote \"origin\"]"} {
-		if !strings.Contains(s, need) {
-			t.Errorf(".git/config 缺少 %q", need)
+	if !strings.Contains(s, `[remote "origin"]`) {
+		t.Error(`.git/config 缺少 [remote "origin"]`)
+	}
+	if !strings.Contains(s, `[remote "misakano"]`) {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Skip("CI checkout 不恢复本地 misakano remote；上游署名由 README/NOTICE 断言")
 		}
+		t.Error(`.git/config 缺少 [remote "misakano"]`)
 	}
 }
 
