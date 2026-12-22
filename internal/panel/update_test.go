@@ -44,7 +44,9 @@ func TestUpdateStatusAndUnsupportedInstall(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusOK || status.CurrentVersion != "dev" || status.CurrentKnown || status.CanInstall || !status.AutoEnabled || status.AutoTime != "06:30" {
+	// dev 版本不可比较（CurrentKnown=false），但标记为可升级（UpgradableDev=true）；
+	// 是否可原地安装由平台/部署决定，不由版本未知直接否决。
+	if rec.Code != http.StatusOK || status.CurrentVersion != "dev" || status.CurrentKnown || !status.UpgradableDev || !status.AutoEnabled || status.AutoTime != "06:30" {
 		t.Fatalf("unexpected status: %d %+v", rec.Code, status)
 	}
 	var payload map[string]any

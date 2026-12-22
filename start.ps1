@@ -48,7 +48,9 @@ if (-not $needBuild) {
 }
 if ($needBuild) {
     Write-Host '[BUILD] 源码已更新，编译中...'
-    go build -o wb2api.exe ./cmd/server
+    # 注入版本（与 Release tag 同格式 YYYY.M.D.HHMM），使面板可比较/可升级。
+    $buildVer = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'China Standard Time').ToString('yyyy.M.d.HHmm')
+    go build -ldflags="-X main.appVersion=$buildVer" -o wb2api.exe ./cmd/server
     if ($LASTEXITCODE -ne 0) { Write-Error '编译失败，已停止启动（避免启动旧二进制）'; exit 1 }
 }
 

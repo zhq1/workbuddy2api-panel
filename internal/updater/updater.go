@@ -86,7 +86,8 @@ type Settings struct {
 // Status is safe to expose through the authenticated panel API.
 type Status struct {
 	CurrentVersion  string `json:"current_version"`
-	CurrentKnown    bool   `json:"current_known"` // Whether the current version can be compared with Releases.
+	CurrentKnown    bool   `json:"current_known"`  // Whether the current version can be compared with Releases.
+	UpgradableDev   bool   `json:"upgradable_dev"` // Local dev build: not comparable, but may upgrade to latest Release.
 	LatestVersion   string `json:"latest_version"`
 	ReleaseURL      string `json:"release_url"`
 	ReleaseNotes    string `json:"release_notes"`
@@ -196,6 +197,9 @@ func New(version, repository, configPath string, settings Settings) *Manager {
 	}
 	m.applyChannelStatusLocked()
 	_, m.status.CurrentKnown = parseVersion(m.version)
+	// 本地构建（dev）不参与版本比较，但允许升级到最新正式 Release：
+	// 启动脚本/go build 直出的二进制都是 dev，不该因此永远卡在「无法比较版本」。
+	m.status.UpgradableDev = m.version == "dev" || m.version == "vdev"
 	m.status.CanInstall = m.canInstallLocked()
 	if executable != "" {
 		CleanupStaleTempFiles(filepath.Dir(executable), staleTempAge)
@@ -348,8 +352,10 @@ func (m *Manager) Check(ctx context.Context) error {
 			m.status.ReleaseURL = releaseURL
 			m.status.ReleaseNotes = newest.Body
 			current, currentOK := parseVersion(m.version)
-			// An unknown build may be newer than the Release; do not advertise a downgrade.
-			m.status.UpdateAvailable = currentOK && newestVersion.ordinal > current.ordinal
+			// dev 本地构建无版本可比，允许升级到最新正式 Release；
+			// 其余未知构建可能比 Release 更新，不报降级。
+			devOK := m.version == "dev" || m.version == "vdev"
+			m.status.UpdateAvailable = devOK || (currentOK && newestVersion.ordinal > current.ordinal)
 			m.status.CanInstall = m.canInstallLocked()
 			m.status.LastError = ""
 			m.status.CheckedAt = m.now().Format(time.RFC3339)
@@ -1136,9 +1142,11 @@ func (m *Manager) scheduleDue(now time.Time) (auto, regular bool) {
 }
 
 func (m *Manager) canInstallLocked() bool {
+	// dev 本地构建允许升级；其余非法版本仍禁止，避免误装到未知构建。
 	_, versioned := parseVersion(m.version)
-	return versioned &&
-		(runtime.GOOS == "linux" || runtime.GOOS == "windows") &&
+	versionOK := versioned || m.version == "dev" || m.version == "vdev"
+	return versionOK &&
+		(runtime.GOOS == "linux" || runtime.GOOS == "windows" || runtime.GOOS == "darwin") &&
 		(runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") &&
 		m.executable != "" && !isContainer() && !processSupervised()
 }

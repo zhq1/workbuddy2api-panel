@@ -1165,6 +1165,9 @@ function displayVersion(version) {
 }
 
 function unknownVersionNote(update) {
+  if (update.upgradable_dev) {
+    return '本地开发构建 · 可升级到最新 Release v' + (update.latest_version || '?');
+  }
   const label = displayVersion(update.current_version) === 'dev' ? '开发构建 · 无法比较版本' : '当前版本无法比较';
   return label + (update.latest_version ? ' · 最新 Release v' + update.latest_version : '');
 }
