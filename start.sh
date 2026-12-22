@@ -41,7 +41,9 @@ else
 fi
 if [ "$need_build" -eq 1 ]; then
   echo "[BUILD] 源码已更新，编译中..."
-  go build -o wb2api ./cmd/server || { echo "[FAIL] 编译失败，已停止启动（避免启动旧二进制）"; exit 1; }
+  # 注入版本（与 Release tag 同格式 YYYY.M.D.HHMM），使面板可比较/可升级。
+  BUILD_VER=$(TZ=Asia/Shanghai date +%Y.%-m.%-d.%-H%M)
+  go build -ldflags="-X main.appVersion=${BUILD_VER}" -o wb2api ./cmd/server || { echo "[FAIL] 编译失败，已停止启动（避免启动旧二进制）"; exit 1; }
 fi
 
 mkdir -p data

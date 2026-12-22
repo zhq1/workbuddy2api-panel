@@ -77,8 +77,8 @@ func TestCheckCurrentVersionComparability(t *testing.T) {
 		known     bool
 		available bool
 	}{
-		{"dev", false, false},
-		{"vdev", false, false},
+		{"dev", false, true},  // 本地构建：版本不可比较，但允许升级到正式 Release
+		{"vdev", false, true}, // 同上
 		{"", false, false},
 		{"v1.2.3", false, false},
 		{"v2026.11.3", false, false},
@@ -112,8 +112,12 @@ func TestCheckCurrentVersionComparability(t *testing.T) {
 				got.LatestVersion != latest || got.ReleaseURL != releaseURL || got.ReleaseNotes != "notes" {
 				t.Fatalf("unexpected checked status: %+v", got)
 			}
-			if !tt.known && got.CanInstall {
-				t.Fatal("unknown versions must not allow in-place installation")
+			isDev := tt.version == "dev" || tt.version == "vdev"
+			if !tt.known && !isDev && got.CanInstall {
+				t.Fatal("unknown non-dev versions must not allow in-place installation")
+			}
+			if isDev && !got.UpgradableDev {
+				t.Fatal("dev build must be marked upgradable")
 			}
 			m.apiBaseURL = server.URL + "/failure"
 			if err := m.Check(context.Background()); err == nil {

@@ -188,8 +188,17 @@ func TestInstallReplacesRestartsAndRecovers(t *testing.T) {
 				content, readErr := os.ReadFile(filepath.Join(dir, "restarted.txt"))
 				helpers, _ := filepath.Glob(filepath.Join(dir, ".wb2api-*"))
 				if readErr == nil && len(helpers) == 0 {
-					if !strings.HasPrefix(string(content), dir+"\n") || !strings.Contains(string(content), "-test.run=^TestRestartFixtureProcess$") {
-						t.Fatalf("cwd/arguments not preserved: %q", content)
+					// macOS 上 t.TempDir() 是 /var/...，os.Getwd() 解析成 /private/var/...；
+					// 直接字符串比较会假阴性。两侧都 EvalSymlinks 再比。
+					lines := strings.SplitN(string(content), "\n", 2)
+					gotDir := ""
+					if len(lines) > 0 {
+						gotDir = lines[0]
+					}
+					wantDir, _ := filepath.EvalSymlinks(dir)
+					normGot, _ := filepath.EvalSymlinks(gotDir)
+					if normGot != wantDir || !strings.Contains(string(content), "-test.run=^TestRestartFixtureProcess$") {
+						t.Fatalf("cwd/arguments not preserved: %q (want cwd=%s got=%s)", content, wantDir, normGot)
 					}
 					break
 				}

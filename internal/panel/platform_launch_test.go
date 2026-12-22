@@ -151,13 +151,13 @@ func TestLaunchScriptsRebuildOnSourceChange(t *testing.T) {
 		forbidden []string
 	}{
 		{"MAC-BUILD", "start.command",
-			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -o wb2api ./cmd/server", "编译失败，已停止启动"},
+			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -ldflags=", "-X main.appVersion=", "-o wb2api ./cmd/server", "编译失败，已停止启动"},
 			[]string{"echo \"[BUILD] 编译中...\"\n  go build -o wb2api", "go build -o wb2api ./cmd/server || exit 1"}},
 		{"LNX-BUILD", "start.sh",
-			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -o wb2api ./cmd/server", "编译失败，已停止启动"},
+			[]string{"[ ! -x ./wb2api ]", "need_build=1", "-newer ./wb2api", "find cmd internal", "! -name '*_test.go'", "find go.mod go.sum", "源码已更新，编译中", "go build -ldflags=", "-X main.appVersion=", "-o wb2api ./cmd/server", "编译失败，已停止启动"},
 			[]string{"echo \"[BUILD] 编译中...\"\n  go build -o wb2api", "go build -o wb2api ./cmd/server || exit 1"}},
 		{"WIN-BUILD", "start.ps1",
-			[]string{"$needBuild", "Test-Path $exe", "LastWriteTimeUtc", "Filter '*.go'", "notlike '*_test.go'", "@('go.mod', 'go.sum')", "源码已更新，编译中", "go build -o wb2api.exe ./cmd/server", "编译失败，已停止启动"},
+			[]string{"$needBuild", "Test-Path $exe", "LastWriteTimeUtc", "Filter '*.go'", "notlike '*_test.go'", "@('go.mod', 'go.sum')", "源码已更新，编译中", "go build -ldflags=", "-X main.appVersion=", "-o wb2api.exe ./cmd/server", "编译失败，已停止启动"},
 			[]string{"Write-Host '[BUILD] 编译中...'\n    go build -o wb2api.exe", "Write-Error '编译失败'; exit 1"}},
 	}
 	for _, tc := range cases {
