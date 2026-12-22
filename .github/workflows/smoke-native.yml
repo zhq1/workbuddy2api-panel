@@ -1,0 +1,46 @@
+name: smoke-native
+
+# Windows/Linux **实机**冒烟：在对应系统的标准 runner 上原生构建并启动真实
+# 二进制，验证面板与鉴权接口。与 binaries.yml 的交叉编译互补——交叉编译只证明
+# 能产出文件，本工作流证明 binaries 在目标 OS 上跑得起来。
+# 公开仓标准 runner 免费；不使用 big/larger runner。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: wb2api
+          - os: windows-latest
+            binary: wb2api.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 原生构建（不指定 GOOS/GOARCH），而不是交叉编译产物。
+      - name: build native
+        shell: bash
+        run: go build -o "${{ matrix.binary }}" ./cmd/server
+
+      # 跨平台脚本：临时配置+随机端口启动，验证 panel 200 / models 401+200 /
+      # 日志无 panic，退出时 terminate 进程并删临时目录。只读取 example 的测试 key。
+      - name: smoke
+        shell: bash
+        run: python scripts/smoke_native.py "${{ matrix.binary }}" config.example.json
