@@ -15,6 +15,9 @@ on:
 
 permissions:
   contents: write
+  # keyless 构建证明（Sigstore/OIDC），公开仓标准 runner 可用，无需落盘任何签名私钥。
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -53,7 +56,8 @@ jobs:
             dir="dist/$1-$2"
             mkdir -p "$dir"
             cp "$3" "$dir/"
-            cp config.example.json README.md "$dir/"
+            # 版权红线：上游 MIT 声明与署名随每个产物分发，不得删改。
+            cp config.example.json README.md LICENSE NOTICE "$dir/"
             python3 -c 'import os,sys,zipfile; n,d=sys.argv[1:]; z=zipfile.ZipFile(n,"w",zipfile.ZIP_DEFLATED); [z.write(os.path.join(d,f), f) for f in os.listdir(d)]; z.close()' \
               "dist/wb2api-panel-${VERSION}-$1-$2.zip" "$dir"
           }
@@ -102,6 +106,17 @@ jobs:
           path: dist/darwin-arm64
           if-no-files-found: error
 
+      - name: checksums
+        # 校验和随 Releases 分发；updater 已按 GitHub asset 的 sha256 digest 强校验。
+        run: cd dist && sha256sum *.zip > SHA256SUMS.txt
+
+      - name: attest（keyless 构建证明）
+        # OIDC 免密钥签名，公开仓标准 runner 可用；不落盘任何私钥/凭据。
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.zip
+
       - name: release
         # 只有打 v* 标签才发版。此前 workflow_dispatch 也能走到这里，会基于 main
         # HEAD 隐式建 v* 标签并连带触发镜像发布，绕过「打标签才发版」的约定；
@@ -109,4 +124,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v${VERSION}" dist/*.zip --title "v${VERSION}" --generate-notes
+        run: gh release create "v${VERSION}" dist/*.zip dist/SHA256SUMS.txt --title "v${VERSION}" --generate-notes

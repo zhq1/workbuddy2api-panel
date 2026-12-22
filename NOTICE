@@ -1,0 +1,38 @@
+workbuddy2api-panel — Third-party notices / 上游署名
+=====================================================
+
+本项目为 fork/衍生作品，并非原创。以下上游与依赖的署名、许可证声明随源码与发布产物一并分发，不得删除或改写。
+
+1) 上游链路（MIT License，详见仓库根目录 LICENSE）
+--------------------------------------------------
+* Sliverkiss/workbuddy2api — 原始项目
+  https://github.com/Sliverkiss/workbuddy2api
+  Copyright (c) 2026 Sliverkiss
+* linguo2625469/workbuddy2api-panel — 中间 fork
+  https://github.com/linguo2625469/workbuddy2api-panel
+  Copyright (c) 2026 linguo2625469
+* misakano7545/workbuddy2api-panel — 直接上游（保留 remote `misakano`，只 fetch）
+  https://github.com/misakano7545/workbuddy2api-panel
+  Copyright (c) 2026 misakano7545
+* HanawaBanana/workbuddy2api — 原仓库删库后的延续分支（致谢）
+  https://github.com/HanawaBanana/workbuddy2api
+* hardwin2023/workbuddy2api-panel — macapp 桌面壳参考（致谢）
+  https://github.com/hardwin2023/workbuddy2api-panel
+
+2) 随仓库分发的技能与测试夹具
+----------------------------
+* .github/autobot-skills/humanizer — MIT License，Copyright (c) 2025 Siqi Chen
+  License 全文见 .github/autobot-skills/humanizer/LICENSE。
+* internal/upstream/testdata/* — 官方客户端真机头夹具，来自上游 misakano7545 仓库
+  （commit fbe8d3f），保留原文用于出站头对拍测试；其中含上游提供的凭证形状样本，
+  非本 fork 运行密钥，未接入任何生产路径。
+
+3) Go 依赖（各自许可证随 go.mod 版本发布，版权归各自作者）
+----------------------------------------------------------
+github.com/andybalholm/brotli, github.com/redis/go-redis/v9,
+github.com/refraction-networking/utls, golang.org/x/net, golang.org/x/sys,
+github.com/cespare/xxhash/v2, github.com/dgryski/go-rendezvous,
+github.com/klauspost/compress, go.uber.org/atomic, golang.org/x/crypto。
+许可详情可由 `go list -m -json all` 与对应模块仓库 LICENSE 获取。
+
+本文件与 LICENSE 必须随任何二进制包、容器镜像、自动升级包一同分发。

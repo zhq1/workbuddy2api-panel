@@ -23,6 +23,7 @@
 > 差异概览见 [与上游的差异](#-与上游的差异)；上游设计的精巧之处（账号池调度、错误分类、提示词体系）原样保留，详见下文与上游 README。
 >
 > 感谢 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel/)，以及原仓库删库后的延续 [HanawaBanana/workbuddy2api](https://github.com/HanawaBanana/workbuddy2api)。
+> 本仓近期代码同步的直接上游为 [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel)（仓库只读 remote `misakano`，仅 fetch 不推送）；MIT 署名与许可证见根目录 LICENSE 与 NOTICE，本项目为 fork 衍生、非原创。
 
 > [!IMPORTANT]
 > **本仓的源头 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) 早已删库停更**：原仓库连同代码、issue 与提交历史整体消失，不再可访问。本仓属于那次删库之后延续下来的分支，链路为 `Sliverkiss/workbuddy2api` → `linguo2625469/workbuddy2api-panel` → 本仓，**中间每一环都没有官方支持与后续保障**。
