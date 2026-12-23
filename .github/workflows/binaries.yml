@@ -141,4 +141,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v${VERSION}" dist/*.zip dist/SHA256SUMS.txt --title "v${VERSION}" --generate-notes
+        run: |
+          # 同 tag 重跑 CI 时 Release 已存在：跳过创建，避免 gh release create 幂等失败。
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "Release v${VERSION} 已存在，跳过创建（保留已有资产）"
+          else
+            gh release create "v${VERSION}" dist/*.zip dist/SHA256SUMS.txt --title "v${VERSION}" --generate-notes
+          fi
