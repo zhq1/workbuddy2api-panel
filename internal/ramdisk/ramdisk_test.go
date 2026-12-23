@@ -1,6 +1,8 @@
 package ramdisk
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,5 +161,63 @@ func TestCleanupStale(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatal("fresh file should survive")
+	}
+}
+
+// RD-08: 默认共享卷保留余量不超过 8 MiB，使 30 MiB 可用时仍可承载 6.7 MiB 下载包。
+func TestDefaultReserveAllowsSharedRAMCache(t *testing.T) {
+	old := extraCands
+	extraCands = nil
+	t.Cleanup(func() { extraCands = old })
+	for _, c := range candidates() {
+		if c.path == "/Volumes/ChromeRAMCache" && c.reserve > 8<<20 {
+			t.Fatalf("shared reserve too high: %d", c.reserve)
+		}
+	}
+}
+
+// RD-09: WB2A_RAMDISK_RESERVE_MB 覆盖默认阈值。
+func TestReserveOverrideByEnv(t *testing.T) {
+	old := extraCands
+	extraCands = nil
+	t.Cleanup(func() { extraCands = old })
+	t.Setenv("WB2A_RAMDISK_RESERVE_MB", "16")
+	cs := candidates()
+	if len(cs) == 0 {
+		t.Skip("no candidate on this platform")
+	}
+	for _, c := range cs {
+		if c.reserve != 16<<20 {
+			t.Fatalf("expected 16 MiB reserve, got %d", c.reserve)
+		}
+	}
+	t.Setenv("WB2A_RAMDISK_RESERVE_MB", "-1")
+	if mb, ok := reserveOverrideMB(); ok || mb != 0 {
+		t.Fatal("negative override should be ignored")
+	}
+}
+
+// RD-10: 临时文件落内存盘时输出可观测日志。
+func TestTempFileLogsRAMPlacement(t *testing.T) {
+	ram := t.TempDir()
+	disk := t.TempDir()
+	withCands(t, candidate{path: ram, reserve: 0})
+
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+
+	f, usedRAM, err := TempFile(disk, ".wb2api-log-*", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	defer os.Remove(f.Name())
+	if !usedRAM {
+		t.Fatal("expected RAM temp file")
+	}
+	if !strings.Contains(buf.String(), "[ramdisk] 临时文件写入内存盘") {
+		t.Fatalf("missing ramdisk placement log: %q", buf.String())
 	}
 }

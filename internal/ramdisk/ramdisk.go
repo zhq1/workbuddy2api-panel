@@ -5,22 +5,25 @@
 //   - 内存盘是「最佳努力加速层」，随时可能消失（可用内存 <2GiB 时 chrome_ram_disk.sh 会卸载）；
 //     任何探测或写入失败都回退磁盘，调用方无需特殊错误处理。
 //   - 共享卷设保守余量阈值，避免把 Chrome 缓存挤爆；专用卷阈值更宽松。
-//   - WB2A_RAMDISK=0 关闭；WB2A_RAMDISK_DIR 指定自定义内存盘路径。
+//   - WB2A_RAMDISK=0 关闭；WB2A_RAMDISK_DIR 指定自定义内存盘路径；
+//     WB2A_RAMDISK_RESERVE_MB 覆盖最小保留余量（MiB）。
 package ramdisk
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 )
 
 const (
-	// 共享卷保留余量：32 MiB，避免挤占 Chrome 缓存。
-	sharedReserveBytes int64 = 32 << 20
-	// 专用卷保留余量：8 MiB。
-	dedicatedReserveBytes int64 = 8 << 20
+	// 共享卷保留余量：8 MiB，既留出 Chrome 缓存缓冲，又能在共享卷占用较高时继续复用。
+	sharedReserveBytes int64 = 8 << 20
+	// 专用卷保留余量：4 MiB。
+	dedicatedReserveBytes int64 = 4 << 20
 	// 探针缓存 TTL：避免每次原子写都 fsstat。
 	probeTTL = 10 * time.Second
 	// 内存盘内的隔离子目录（点开头，Finder 默认隐藏）。
@@ -46,20 +49,39 @@ func candidates() []candidate {
 	if extraCands != nil {
 		return append([]candidate(nil), extraCands...)
 	}
+	var cs []candidate
 	if custom := os.Getenv("WB2A_RAMDISK_DIR"); custom != "" {
-		return []candidate{{path: custom, reserve: dedicatedReserveBytes}}
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		return []candidate{
-			{path: "/Volumes/WB2APIRamCache", reserve: dedicatedReserveBytes},
-			{path: "/Volumes/ChromeRAMCache", reserve: sharedReserveBytes},
+		cs = []candidate{{path: custom, reserve: dedicatedReserveBytes}}
+	} else {
+		switch runtime.GOOS {
+		case "darwin":
+			cs = []candidate{
+				{path: "/Volumes/WB2APIRamCache", reserve: dedicatedReserveBytes},
+				{path: "/Volumes/ChromeRAMCache", reserve: sharedReserveBytes},
+			}
+		case "linux":
+			cs = []candidate{{path: "/dev/shm", reserve: dedicatedReserveBytes}}
 		}
-	case "linux":
-		return []candidate{{path: "/dev/shm", reserve: dedicatedReserveBytes}}
-	default:
-		return nil
 	}
+	if mb, ok := reserveOverrideMB(); ok {
+		for i := range cs {
+			cs[i].reserve = mb << 20
+		}
+	}
+	return cs
+}
+
+// reserveOverrideMB 解析 WB2A_RAMDISK_RESERVE_MB（正整数，上限 4096 MiB）。
+func reserveOverrideMB() (int64, bool) {
+	s := os.Getenv("WB2A_RAMDISK_RESERVE_MB")
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 || n > 4096 {
+		return 0, false
+	}
+	return n, true
 }
 
 // Invalidate 使缓存失效。写入失败时调用，下一次检测重新判断。
@@ -119,6 +141,7 @@ func TempFile(targetDir, pattern string, needBytes int64) (*os.File, bool, error
 			ramDir := filepath.Join(dir, tmpSubdir)
 			if err := os.MkdirAll(ramDir, 0o700); err == nil {
 				if f, err := os.CreateTemp(ramDir, pattern); err == nil {
+					log.Printf("[ramdisk] 临时文件写入内存盘 %s（可用 %.1f MiB）", filepath.Base(f.Name()), float64(free)/(1<<20))
 					return f, true, nil
 				}
 			}
