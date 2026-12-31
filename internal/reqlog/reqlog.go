@@ -179,6 +179,9 @@ type Recorder struct {
 	durationSum int64
 	recent      []Event
 	archive     *archiveWriter
+	// observer 请求完成事件的同步观察者（可选，如模型缓存时间统计）。
+	// 在 Record 完成记账后、锁外调用；观察者不得阻塞请求路径。
+	observer func(Event)
 }
 
 // New 创建记录器；Dir 为空或 Enabled=false 时只启用内存指标。
@@ -201,6 +204,16 @@ func (r *Recorder) Begin() {
 	}
 	r.mu.Lock()
 	r.inFlight++
+	r.mu.Unlock()
+}
+
+// SetObserver 设置请求完成事件的同步观察者（nil 清除）。可在运行期热替换。
+func (r *Recorder) SetObserver(fn func(Event)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.observer = fn
 	r.mu.Unlock()
 }
 
@@ -235,7 +248,11 @@ func (r *Recorder) Record(e Event) {
 	if len(r.recent) > recentLimit {
 		r.recent = r.recent[:recentLimit]
 	}
+	obs := r.observer
 	r.mu.Unlock()
+	if obs != nil {
+		obs(e)
+	}
 	if r.archive != nil {
 		r.archive.enqueue(e)
 	}
@@ -651,10 +668,27 @@ func (w *archiveWriter) enqueue(e Event) {
 	}
 }
 
+// archivePruneEvery 归档清理节拍（秒）。保留期按天计，30s 一次足以在分钟级内收敛；
+// 与 flush 的 1s 节拍解耦，避免每秒 stat 整个归档目录。
+const archivePruneEvery = 30
+
+// pruneDue 递减节拍计数，返回本次是否到清理时刻与下一轮计数。
+func pruneDue(remaining int) (bool, int) {
+	remaining--
+	if remaining <= 0 {
+		return true, archivePruneEvery
+	}
+	return false, remaining
+}
+
 func (w *archiveWriter) run() {
 	defer close(w.done)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// prune 每秒扫全目录 + 逐个 stat：在归档增长到几十个文件后，这部分元数据读
+	// 与 flush 一样频繁，却没有对应的写入量。保留期是「天」级策略，archivePruneEvery
+	// 秒一次足够及时；flush 仍保持 1s，请求日志的最长可见延迟不变。
+	pruneEvery := archivePruneEvery
 	for {
 		select {
 		case e := <-w.ch:
@@ -663,7 +697,11 @@ func (w *archiveWriter) run() {
 			out <- w.purgeNow()
 		case <-ticker.C:
 			w.flush()
-			w.prune()
+			due, next := pruneDue(pruneEvery)
+			pruneEvery = next
+			if due {
+				w.prune()
+			}
 		case <-w.stop:
 			for {
 				select {

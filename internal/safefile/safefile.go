@@ -35,9 +35,19 @@ func Write(path string, b []byte, perm fs.FileMode) error { return replace(path,
 
 // WriteKeep 同 Write，并在替换前把 path 现有的有效内容留成 <path>.bak。
 // 现有内容本身已损坏时另存 <path>.bad-<时间>，不拿坏内容污染 .bak。
+//
+// 内容未变时直接返回：不写临时文件、不 fsync、不 rename。池状态 5s 一次 flusher、
+// cachestat 5min 一次评估，两者在「dirty 被置位但序列化结果没变」时（冷却惰性
+// 清洗、只改了内存计数、同值覆盖）原本仍会重写整份 JSON 并 fsync 两次——这是
+// 纯浪费的真实磁盘写入。比较在 keep 内部完成（它本来就要读一次 path），不额外
+// 增读盘；BOM 已剥掉，比较口径与 Read 一致。
 func WriteKeep(path string, b []byte, perm fs.FileMode) error {
-	if err := keep(path, perm); err != nil {
+	unchanged, err := keep(path, b, perm)
+	if err != nil {
 		return err
+	}
+	if unchanged {
+		return nil
 	}
 	return replace(path, b, perm)
 }
@@ -72,30 +82,35 @@ func Read(path string, valid func([]byte) bool) ([]byte, error) {
 	return nil, fmt.Errorf("%s %s，且没有可用的 %s", path, why, filepath.Base(Bak(path)))
 }
 
-// keep 把 path 现有的有效内容留成 .bak（与 .bak 相同则跳过）。
-// BOM 正文剥掉后入库：.bak 是「上一份好副本」，留一份带 BOM 的会让下次回退
-// 读到 \ufeff 前缀（下游若不再剥就真坏了）。
-func keep(path string, perm fs.FileMode) error {
+// keep 把 path 现有的有效内容留成 .bak（与 .bak 相同则跳过），并返回正文是否
+// 已与本次待写内容 b 一致。BOM 正文剥掉后入库：.bak 是「上一份好副本」，留一份
+// 带 BOM 的会让下次回退读到 \ufeff 前缀（下游若不再剥就真坏了）。
+func keep(path string, b []byte, perm fs.FileMode) (unchanged bool, err error) {
 	prev, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	prev = stripBOM(prev)
 	if !json.Valid(prev) {
 		bad := path + ".bad-" + time.Now().Format("20060102-150405")
 		if err := replace(bad, prev, perm); err != nil {
-			return err
+			return false, err
 		}
 		log.Printf("WARN: safefile: %s %s，已另存 %s", path, describe(prev), bad)
-		return nil
+		return false, nil
+	}
+	if bytes.Equal(prev, stripBOM(b)) {
+		// 正文已是目标内容：不必重写。.bak 若尚未建立也不补——下次真变化时 keep
+		// 会把这份内容留进去，与「保存上一份好副本」的语义完全一致。
+		return true, nil
 	}
 	if old, err := os.ReadFile(Bak(path)); err == nil && bytes.Equal(old, prev) {
-		return nil
+		return false, nil
 	}
-	return replace(Bak(path), prev, perm)
+	return false, replace(Bak(path), prev, perm)
 }
 
 // replace 写临时文件 → fsync → rename。
