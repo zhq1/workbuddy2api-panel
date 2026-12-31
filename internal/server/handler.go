@@ -4296,7 +4296,13 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		if uerr != nil && upstream.IsGatewayUnauthorized(uerr.Status, body) {
 			// 并发在途的多个请求会同时吃到同一个 401（#438）：窗口内只让一个进入
 			// refresh 求证与计数，其余按同一次事件跳过，避免瞬间打满 3 次阈值。
-			if !h.gw401.claim(uid, time.Now()) {
+			// Shift 借用号不 refresh、不计 session dead，走的是「重扫 Shift 快照」
+			// 的独立路径（见下方分支）：它必须每次 401 都重扫，否则第一次坏 AT
+			// 冻结后的 5s 内 Shift 刚好换了新令牌，这次自愈会被通用闸门吞掉。
+			// 因此先把借用号摘出来，闸门只管真正会 refresh/计数的普通号。
+			borrowedAcct := h.cfg.Pool.AuthByUID(uid)
+			borrowed := borrowedAcct != nil && (borrowedAcct.ShiftBorrowVirtual || borrowedAcct.BorrowedAccessTokenValue() != "")
+			if !borrowed && !h.gw401.claim(uid, time.Now()) {
 				return
 			}
 			// 先 refresh 求证再计死：网关 401 有两种成因，响应体完全一样（APISIX/
@@ -4309,7 +4315,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			//
 			// 代价：每个网关 401 多一次 refresh 往返；refresh 轻量且 401 低频，另由下面
 			// 的软冷却兜住「同一账号每请求都来问一次」。
-			if acct := h.cfg.Pool.AuthByUID(uid); acct != nil {
+			if acct := borrowedAcct; acct != nil {
 				if acct.ShiftBorrowVirtual || acct.BorrowedAccessTokenValue() != "" {
 					// Shift 借用号不持有可刷新凭据：绝不走 VerifySessionByRefresh（只会被
 					// owner 闸门拒绝成 inconclusive，再落到 CooldownSoftRate 把「Shift

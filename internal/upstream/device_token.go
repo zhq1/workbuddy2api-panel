@@ -277,9 +277,13 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	}
 	// Shift 借用对齐号：网关全局/文件/推送里的 X-Device-Token 属于另一台桌面设备
 	// （Windows 桌面端 Turing SDK 产物），与 Shift 这枚 AT 的会话不同源，注入反而
-	// 制造「同令牌多设备」特征；借用槽位本身恒无 token，对齐模式下整条链路不注入。
+	// 制造「同令牌多设备」特征。账号级 token 是随该账号自己的凭据一起迁移的，
+	// 沿用原优先级第 4 位（在全局来源之前）：有就照发，没有则整条链路不注入。
 	// 未借用账号与关闭对齐时此闸门不生效，上游优先级完全不变。
 	if c.shiftBorrowAligned(a) {
+		if a != nil && a.DeviceToken != "" {
+			return a.DeviceToken
+		}
 		return ""
 	}
 	cfgTok, cfgFile, intl := c.deviceTokenConfig()

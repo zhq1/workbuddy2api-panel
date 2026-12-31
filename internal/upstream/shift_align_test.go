@@ -142,7 +142,7 @@ func TestShiftBorrowAlignDeviceToken(t *testing.T) {
 // 预期 保持 WorkBuddy 三段式 / axios/1.16.1 / Chrome/138 Electron / 自定义 UA | 实际 逐路径头断言 | 覆盖目标 开关边界零泄漏
 func TestShiftBorrowAlignUAExact(t *testing.T) {
 	const (
-		chatUA    = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+		chatUA    = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 		axiosUA   = "axios/1.16.1"
 		checkinRe = "Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36"
 	)
