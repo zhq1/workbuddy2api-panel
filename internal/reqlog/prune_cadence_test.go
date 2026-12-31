@@ -9,12 +9,15 @@ func TestPruneCadence(t *testing.T) {
 	if every != 30 {
 		t.Fatalf("清理节拍 = %d，期望 30s", every)
 	}
-	for i := 1; i < every; i++ {
+	for i := 1; i < archivePruneEvery; i++ {
 		due, next := pruneDue(every)
 		if due {
 			t.Fatalf("第 %d 秒不应清理", i)
 		}
 		every = next
+	}
+	if every != 1 {
+		t.Fatalf("第 %d 秒后计数应为 1，实际 %d", archivePruneEvery-1, every)
 	}
 	due, next := pruneDue(every)
 	if !due || next != archivePruneEvery {
