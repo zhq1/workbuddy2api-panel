@@ -1538,9 +1538,12 @@ func TestInFlightCountNotExceedLimit(t *testing.T) {
 
 func TestLoadLegacyStateFile(t *testing.T) {
 	// 旧 state.json 只含 credits/until/disabled 等老字段，缺熔断/在途/成功率新字段。
+	// until 用「明天同一时刻」而不是字面量：硬编码日期会被真实时钟越过（2027-01-01
+	// 那次 CI 红叉正是这么来的——冷却已过期，Cooling=false 是**正确行为**，夹具过期）。
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "state.json")
-	legacy := `{"accounts":{"legacy":{"credits":123,"until":"2027-01-01T04:00:00+08:00","cool_kind":1,"reason":"余额不足"}}}`
+	until := time.Now().Add(24 * time.Hour).Format("2006-01-02T15:04:05+08:00")
+	legacy := `{"accounts":{"legacy":{"credits":123,"until":"` + until + `","cool_kind":1,"reason":"余额不足"}}}`
 	if err := os.WriteFile(fp, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
