@@ -530,9 +530,9 @@ function disabledAge(at) {
   return Math.floor(sec / 86400) + ' 天前';
 }
 
-function rateLimitRowsHtml(rows, now, realm) {
+function rateLimitRowsHtml(rows, now, realm, quota) {
   const list = Array.isArray(rows) ? rows.filter(row => row && row.model) : [];
-  if (!list.length) return '';
+  if (!list.length) return quotaChipsHTML(quota, now);
   // 降级路由表（overview 的 model_fallback）：限流的模型若配了等价模型，标注
   // 「⤳ 已路由至 X」—— 否则用户看到「v4.1 限流」会以为服务断了，实际请求已被
   // 自动改道到等价模型继续服务。这条是用户实测反馈要求可见的。
@@ -547,6 +547,68 @@ function rateLimitRowsHtml(rows, now, realm) {
     return '<div class="rate-limit ' + (m.kind === 'model_unavailable' ? 'model-unavailable' : '') +
       '" title="' + esc(title) + '"><b>' + esc(m.model) + '</b><span>' + esc(m.detail) + '</span>' +
       route + '</div>';
+  }).join('') + '</div>' + quotaChipsHTML(quota, now);
+}
+
+/* 官方模型免费额度四档配色（与 Shift quotaTierOf 同阈值）：
+   0% 实红 empty → 1–19% 实橙 critical → 20–49% 浅橙 low → 50–100% 中性 plenty。
+   实心档的反色文字用 var(--bg)：浅色主题近白配深橙/深红，深色主题近黑配亮橙/亮红，
+   两套主题都有对比度；不写死 text-white。 */
+function quotaTierOf(remainingPercent) {
+  const n = Number(remainingPercent);
+  if (!Number.isFinite(n) || n <= 0) return 'empty';
+  if (n < 20) return 'critical';
+  if (n < 50) return 'low';
+  return 'plenty';
+}
+/* 模型简写：保留品牌与版本差异（DS V4.1 / GLM 5.3 / HY 4.1 / Kimi K3.2 / MiniMax M4），
+   未知品牌退化为清洗后的原名，>18 字符截断加 …；完整 ID 始终留在 title。 */
+function quotaShortModel(model) {
+  const raw = String(model == null ? '' : model).trim();
+  if (!raw || raw.toLowerCase() === 'unknown') return '未知';
+  const cleaned = raw.replace(/[-_]?\d{8}$/, '').trim();
+  const known = [
+    [/^deepseek[-_]?/i, 'DS '],
+    [/^glm[-_]?/i, 'GLM '],
+    [/^hy[0-9.]+/i, 'HY '],
+    [/^kimi[-_]?/i, 'Kimi '],
+    [/^minimax[-_]?/i, 'MiniMax '],
+  ];
+  for (const [re, prefix] of known) {
+    const m = cleaned.match(re);
+    if (!m) continue;
+    const hyVer = prefix === 'HY ' ? cleaned.slice(2).match(/^[0-9.]+/)?.[0] || '' : '';
+    const rest = cleaned.slice(m[0].length)
+      .replace(/[-_]?(flash|ctrl|exp|paid|free|preview|alpha|beta|lite|pro)$/gi, '')
+      .replace(/[-_]/g, '.').replace(/\.{2,}/g, '.').replace(/^\.|\.$/g, '');
+    let label = ((prefix === 'HY ' ? prefix + hyVer : prefix) + rest).trim().replace(/\s+/g, ' ');
+    // 版本首字母大写（与 Shift DS V4.1 / Kimi K3.2 / MiniMax M4 口径一致）。
+    label = label.replace(/^([A-Za-z]+\s+)v/i, '$1V').replace(/^([A-Za-z]+\s+)k/i, '$1K').replace(/^([A-Za-z]+\s+)m/i, '$1M');
+    if (label.length > 18) label = label.slice(0, 17) + '…';
+    return label || '未知';
+  }
+  const short = cleaned.length > 18 ? cleaned.slice(0, 17) + '…' : cleaned;
+  return short || '未知';
+}
+/* 逐模型彩色小标签：按剩余百分比升序（用完排最前），自动换行；
+   空/无 quota 返回空串，不改变按钮行为。 */
+function quotaChipsHTML(quota, now) {
+  const q = Array.isArray(quota) ? quota.filter(x => x && x.model) : [];
+  if (!q.length) return '';
+  const nowMs = now || Date.now();
+  const sorted = q.slice().sort((a, b) =>
+    (Number(a.remaining_percent) || 0) - (Number(b.remaining_percent) || 0) ||
+    String(a.model).localeCompare(String(b.model)));
+  return '<div class="quota-chips">' + sorted.map(item => {
+    const pct = Math.max(0, Number(item.remaining_percent) || 0);
+    const tier = quotaTierOf(pct);
+    let tip = item.model + ' 剩余 ' + pct + '%（' +
+      ({ empty: '已用完', critical: '告急', low: '偏少', plenty: '充足' }[tier]) + '）';
+    if (pct <= 0 && item.reset_at && item.reset_at > nowMs) {
+      tip += ' · ' + fmtLocalDateTime(item.reset_at) + ' 重置';
+    }
+    return '<span class="quota-chip ' + tier + '" title="' + esc(tip) + '">' +
+      esc(quotaShortModel(item.model)) + ' ' + pct + '%</span>';
   }).join('') + '</div>';
 }
 
@@ -967,7 +1029,7 @@ function renderAccounts(list) {
         (dk && dk.action ? '<span>' + esc(dk.action) + '</span>' : '') +
         '<div style="margin-top:2px;opacity:.85">' + esc(s.reason) + '</div></div>'
       : '';
-    const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm);
+    const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm, s.shift_display && s.shift_display.quota);
     // 不可续期（issue #296）：上游已判死 refresh token，access token 一到期就再没有
     // 自动续期路径。与冷却/限流不同，它等不回来——必须在那天之前手工重登，所以要把
     // 到期倒计时直接写在行里，而不是让人自己去翻 auths 里的 JWT。
@@ -9113,7 +9175,7 @@ function mrStatusCell(s) {
         ? esc(pkExpiryText(new Date(s.access_expires).getTime())) + '后断服务，需重新登录'
         : 'access token 到期即断服务，需重新登录') + '</div>'
     : '';
-  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm);
+  const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now(), s.realm, s.shift_display && s.shift_display.quota);
   return '<td>' + tag + note + renewNote + rateLimits + '</td>';
 }
 
