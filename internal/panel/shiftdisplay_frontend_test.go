@@ -82,6 +82,10 @@ func TestAccountRowConsumesShiftDisplay(t *testing.T) {
 		"sd.expires_at",
 		"sd.last_used_at",
 		"sd.last_used_client",
+		// P1：官方额度进度（Shift 在线取 Shift，离线面板自采），tooltip 逐模型展示。
+		"Array.isArray(sd.quota) && sd.quota.length",
+		"sd.quota_source === 'self' ? '面板自采' : 'Shift'",
+		"剩余 ' + (Number(q.remaining_percent)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("app.js missing %q", want)

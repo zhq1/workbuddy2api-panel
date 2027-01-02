@@ -1026,6 +1026,20 @@ function renderAccounts(list) {
       if (sd.expires_at) credTip += '\n凭据到期：' + fmtLocalDateTime(sd.expires_at);
       if (sd.last_used_at) credTip += '\n最近使用：' + fmtLocalDateTime(sd.last_used_at) +
         (sd.last_used_client ? '（' + sd.last_used_client + '）' : '');
+      // 官方免费额度进度（P1）：Shift 在线取 Shift，离线由面板自采（只读官方进度）。
+      // tooltip 逐模型一行，与 Shift 卡片同口径：剩余 X%，用完带重置时刻。
+      if (Array.isArray(sd.quota) && sd.quota.length) {
+        const quotaSrc = sd.quota_source === 'self' ? '面板自采' : 'Shift';
+        const nowMs = Date.now();
+        const quotaLines = sd.quota.map(function (q) {
+          let line = (q.model || '未知模型') + ' 剩余 ' + (Number(q.remaining_percent) || 0) + '%';
+          if ((Number(q.remaining_percent) || 0) <= 0 && q.reset_at && q.reset_at > nowMs) {
+            line += ' · ' + fmtLocalDateTime(q.reset_at) + ' 重置';
+          }
+          return line;
+        });
+        credTip += '\n官方额度（' + quotaSrc + '）：\n' + quotaLines.join('\n');
+      }
     }
     // Shift 凭据只读借用：借用中但未因官方占用冻结的号，单独打标签让账户池
     // 前端可见「这个号在用 Shift 的 AT、网关零刷新请求」。冻结号上面的标签

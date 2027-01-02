@@ -19,6 +19,19 @@ type ShiftAccountDisplay struct {
 	// RateLimited 未过期的模型限额（来自 Shift rate_limit_state.json）。
 	RateLimited []pool.RateLimitedModel `json:"rate_limited_models,omitempty"`
 	Source      string                  `json:"source,omitempty"` // 展示来源，如「来自 WorkBuddy」
+	// Quota 官方免费额度进度（剩余百分比 + 重置时刻）。数据源见 quota_source：
+	// shift = Shift 本地服务；self = 面板自采（Shift 离线时的只读官方查询）。
+	Quota         []ShiftQuotaRow `json:"quota,omitempty"`
+	QuotaSource   string          `json:"quota_source,omitempty"`    // shift / self
+	QuotaSourceAt int64           `json:"quota_source_at,omitempty"` // 毫秒，最近一次成功拉取
+}
+
+// ShiftQuotaRow 单个模型的官方免费额度进度（展示层只读）。
+type ShiftQuotaRow struct {
+	Model            string `json:"model"`
+	RemainingPercent int    `json:"remaining_percent"`
+	Status           string `json:"status,omitempty"`
+	ResetAt          int64  `json:"reset_at,omitempty"` // 毫秒；0 = 无活动窗口
 }
 
 // accountView 是 overview 的账户行视图：嵌入 pool.Status 保持既有 JSON 字段完全兼容，

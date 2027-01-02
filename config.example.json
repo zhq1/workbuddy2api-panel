@@ -253,7 +253,9 @@
       "align_client_identity": true,
       "align_auto_sync": true,
       "shift_app_path": "",
-      "align_sync_base_url": ""
+      "align_sync_base_url": "",
+      "quota_source": "auto",
+      "shift_server_url": ""
     }
   },
   "session_sticky": {

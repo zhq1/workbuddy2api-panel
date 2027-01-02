@@ -855,6 +855,18 @@ type Config struct {
 			// AlignSyncBaseURL 可选：Shift 源码 raw 根地址（可换镜像）；留空用内置 GitHub raw main。
 			// 需要能以 <地址>/Cargo.toml、<地址>/Cargo.lock、<地址>/crates/wb-shift-core/src/modules/config/http.rs 访问。
 			AlignSyncBaseURL string `json:"align_sync_base_url"`
+			// QuotaSource 模型额度/限流数据源（缺省 auto）：
+			//   - auto：Shift 本地服务在线优先 Shift API；离线回落 Shift 文件快照，
+			//     再由面板自采（官方只读额度进度 + hook-events 归因）。
+			//   - shift：只用 Shift（在线 API / 文件），离线不做自采。
+			//   - self：跳过 Shift API，始终面板自采。
+			//   - off：不做额度自采，也不调 Shift 额度 API（限流仍读文件与网关自身）。
+			// 自采是「只读」查询：只用账号当前 AT 调官方 /v2/chat/rate-limit/progress，
+			// 不 refresh、不 authorize、不写 Shift 目录；每账号 120s 缓存、并发 4。
+			QuotaSource string `json:"quota_source"`
+			// ShiftServerURL Shift 本地服务地址；留空 = http://127.0.0.1:57910。
+			// 仅 auto/shift 模式用于在线探测与额度 API；自采不走它。
+			ShiftServerURL string `json:"shift_server_url"`
 		} `json:"shift_borrow"`
 	} `json:"pool"`
 
@@ -1307,6 +1319,9 @@ func Default() *Config {
 	c.Pool.ShiftBorrow.AlignAutoSync = true
 	c.Pool.ShiftBorrow.ShiftAppPath = ""
 	c.Pool.ShiftBorrow.AlignSyncBaseURL = ""
+	// 额度/限流数据源：auto = Shift 在线优先，离线面板自采（只读官方进度 + hook 归因）。
+	c.Pool.ShiftBorrow.QuotaSource = "auto"
+	c.Pool.ShiftBorrow.ShiftServerURL = ""
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
@@ -1850,6 +1865,14 @@ func (c *Config) normalize() error {
 	if c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes < 1 || c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes > 1440 {
 		c.Pool.ShiftBorrow.CreditSnapshotMaxAgeMinutes = 30
 	}
+	// 额度/限流数据源：非法值回落 auto；ShiftServerURL 去空白，留空在消费侧回落默认端口。
+	switch strings.ToLower(strings.TrimSpace(c.Pool.ShiftBorrow.QuotaSource)) {
+	case "auto", "shift", "self", "off":
+		c.Pool.ShiftBorrow.QuotaSource = strings.ToLower(strings.TrimSpace(c.Pool.ShiftBorrow.QuotaSource))
+	default:
+		c.Pool.ShiftBorrow.QuotaSource = "auto"
+	}
+	c.Pool.ShiftBorrow.ShiftServerURL = strings.TrimSpace(c.Pool.ShiftBorrow.ShiftServerURL)
 	if strings.TrimSpace(c.AuthDir) == "" {
 		c.AuthDir = defaultAuthDir()
 	}

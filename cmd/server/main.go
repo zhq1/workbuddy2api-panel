@@ -453,6 +453,9 @@ func main() {
 	if dr := newShiftDisplayReader(cfg); dr != nil {
 		shiftAccountInfo = dr.Info
 		log.Printf("Shift 账户展示已启用：借用号面板显示 Shift 状态/积分/模型限额（只读 %s）", dr.dir)
+		// P1/P2 额度双源 + hook 自采：Shift 在线优先 Shift API，离线面板自采
+		// （只读官方额度进度 + hook-events 归因）。后台循环驱动，overview 只读缓存。
+		startShiftQuotaLoop(cfg, dr)
 	}
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
@@ -864,12 +867,12 @@ func main() {
 			s["pool_accounts"] = len(p.List())
 			return s
 		},
-		Panel:             pn,
-		PanelPath:         cfg.Panel.Path,
-		Live:              live,
-		Usage:             rec,
-		RequestLog:        requestLog,
-		PromptMode:        cfg.Prompt.Mode,
+		Panel:      pn,
+		PanelPath:  cfg.Panel.Path,
+		Live:       live,
+		Usage:      rec,
+		RequestLog: requestLog,
+		PromptMode: cfg.Prompt.Mode,
 		// 模型降级路由表：读 live 快照（支持面板热更，改完即生效、无需重启）。
 		ModelFallback: func() map[string]string { return live.Load().ModelFallback },
 		// 模型限流映射 tracker：本地强制（选号前判定）与降级链都走它（nil = 未启用）。

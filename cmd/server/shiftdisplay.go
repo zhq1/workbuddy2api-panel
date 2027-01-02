@@ -41,6 +41,155 @@ type shiftDisplayReader struct {
 	sig     string
 	byUID   map[string]*panel.ShiftAccountDisplay
 	lastErr string
+
+	// ext 外部数据源（P1/P2）：额度进度与面板自采限流行。
+	// 写入方是后台循环（main wiring），读取方是 overview 请求 goroutine。
+	extMu       sync.Mutex
+	extQuota    map[string]shiftQuotaExt
+	extHookRows map[string][]pool.RateLimitedModel
+}
+
+type shiftQuotaExt struct {
+	models []shiftQuotaModel
+	source string // shift / self
+	at     time.Time
+}
+
+// SetQuotaSnapshot 后台循环写入 uid 的额度进度（nil = 清空）。
+func (r *shiftDisplayReader) SetQuotaSnapshot(uid string, models []shiftQuotaModel, source string) {
+	if r == nil || uid == "" {
+		return
+	}
+	r.extMu.Lock()
+	if models == nil {
+		delete(r.extQuota, uid)
+	} else {
+		r.extQuota[uid] = shiftQuotaExt{models: models, source: source, at: time.Now()}
+	}
+	r.extMu.Unlock()
+}
+
+// SetHookRows 后台循环写入 uid 的面板自采限流行（nil = 清空）。
+func (r *shiftDisplayReader) SetHookRows(uid string, rows []pool.RateLimitedModel) {
+	if r == nil || uid == "" {
+		return
+	}
+	r.extMu.Lock()
+	if rows == nil {
+		delete(r.extHookRows, uid)
+	} else {
+		r.extHookRows[uid] = rows
+	}
+	r.extMu.Unlock()
+}
+
+// UIDs 返回当前展示表里的账号 uid（供后台循环按目标拉数据）。
+func (r *shiftDisplayReader) UIDs() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.byUID))
+	for uid := range r.byUID {
+		out = append(out, uid)
+	}
+	return out
+}
+
+// applyExt 把额度进度与自采限流合并进展示副本（uid 维度）：
+//   - 额度行进 Quota + tooltip 摘要；剩余 0% 且恢复时刻在未来 → 追加限流行
+//     （Reason「来自 官方额度 · 剩余 0%」，与 Shift mergeRateLimitMaps 同口径）；
+//   - Shift 离线时 hook 自采行并入限流；
+//   - 同模型冲突一律「resetAt 更晚者胜」，排序与截断最后统一做。
+func (r *shiftDisplayReader) applyExt(uid string, d *panel.ShiftAccountDisplay) {
+	if d == nil {
+		return
+	}
+	now := time.Now()
+	r.extMu.Lock()
+	quota, hasQuota := r.extQuota[uid]
+	hookRows := r.extHookRows[uid]
+	r.extMu.Unlock()
+
+	if hasQuota && len(quota.models) > 0 {
+		rows := make([]panel.ShiftQuotaRow, 0, len(quota.models))
+		for _, m := range quota.models {
+			rows = append(rows, panel.ShiftQuotaRow{
+				Model:            m.Model,
+				RemainingPercent: m.RemainingPercent,
+				Status:           m.Status,
+				ResetAt:          m.ResetAt,
+			})
+			// 官方额度用完 → 限流行（来源「官方额度」；resetAt 缺失/已过期不展示）。
+			if m.Limited && m.ResetAt > 0 && time.UnixMilli(m.ResetAt).After(now) {
+				reset := time.UnixMilli(m.ResetAt)
+				d.RateLimited = mergeShiftRateRows(d.RateLimited, []pool.RateLimitedModel{{
+					Model:   m.Model,
+					Kind:    "rate_limit",
+					Until:   reset,
+					ResetAt: reset,
+					Reason:  "来自 官方额度 · 剩余 0%",
+				}})
+			}
+		}
+		if len(rows) > 0 {
+			d.Quota = rows
+			d.QuotaSource = quota.source
+			d.QuotaSourceAt = quota.at.UnixMilli()
+		}
+	}
+	if len(hookRows) > 0 {
+		d.RateLimited = mergeShiftRateRows(d.RateLimited, hookRows)
+	}
+	d.RateLimited = finalizeShiftRateRows(d.RateLimited, now)
+}
+
+// mergeShiftRateRows 合并限流行：同模型保留 resetAt 更晚者（Shift merge 口径）。
+func mergeShiftRateRows(base, extra []pool.RateLimitedModel) []pool.RateLimitedModel {
+	out := make([]pool.RateLimitedModel, 0, len(base)+len(extra))
+	byModel := map[string]int{}
+	for _, row := range base {
+		if row.Model == "" {
+			continue
+		}
+		byModel[row.Model] = len(out)
+		out = append(out, row)
+	}
+	for _, row := range extra {
+		if row.Model == "" {
+			continue
+		}
+		if at, ok := byModel[row.Model]; ok {
+			if row.ResetAt.After(out[at].ResetAt) {
+				out[at] = row
+			}
+			continue
+		}
+		byModel[row.Model] = len(out)
+		out = append(out, row)
+	}
+	return out
+}
+
+// finalizeShiftRateRows 过滤已过期、按恢复时刻升序、截断上限（与文件路径同口径）。
+func finalizeShiftRateRows(rows []pool.RateLimitedModel, now time.Time) []pool.RateLimitedModel {
+	kept := rows[:0]
+	for _, row := range rows {
+		if row.ResetAt.After(now) {
+			kept = append(kept, row)
+		}
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if kept[i].ResetAt.Equal(kept[j].ResetAt) {
+			return kept[i].Model < kept[j].Model
+		}
+		return kept[i].ResetAt.Before(kept[j].ResetAt)
+	})
+	if len(kept) > shiftDisplayMaxRows {
+		kept = kept[:shiftDisplayMaxRows]
+	}
+	return kept
 }
 
 func newShiftDisplayReader(cfg *Config) *shiftDisplayReader {
@@ -74,6 +223,7 @@ func newShiftDisplayReader(cfg *Config) *shiftDisplayReader {
 		rates:    filepath.Join(dir, "rate_limit_state.json"),
 		maxAge:   age,
 		byUID:    map[string]*panel.ShiftAccountDisplay{},
+		extQuota: map[string]shiftQuotaExt{},
 	}
 }
 
@@ -83,16 +233,20 @@ func (r *shiftDisplayReader) Info(uid string) *panel.ShiftAccountDisplay {
 		return nil
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.reloadIfChanged() {
+		r.mu.Unlock()
 		return nil
 	}
 	d := r.byUID[uid]
 	if d == nil {
+		r.mu.Unlock()
 		return nil
 	}
 	cp := *d
 	cp.RateLimited = append([]pool.RateLimitedModel(nil), d.RateLimited...)
+	r.mu.Unlock()
+	// P1/P2 外部数据源：额度进度与面板自采限流（读 extMu 短锁，不阻塞 reload）。
+	r.applyExt(uid, &cp)
 	return &cp
 }
 
