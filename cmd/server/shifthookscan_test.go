@@ -33,7 +33,10 @@ func hookUUIDFor(now time.Time) string {
 func hookRequestIDFor(now time.Time) string { return strings.ReplaceAll(hookUUIDFor(now), "-", "") }
 
 func hookFixtureLine(now time.Time, transcriptPath, model string) string {
-	reset := now.Add(2 * time.Hour).Format("2006-01-02 15:04:05")
+	// reset 文案声明的是「UTC+8 墙钟」：必须按东八区取墙钟再 +2h，
+	// 否则 UTC 机器上解析出的绝对时刻会差 8 小时（首轮 CI 红叉根因）。
+	cst := time.FixedZone("CST", 8*3600)
+	reset := now.In(cst).Add(2 * time.Hour).Format("2006-01-02 15:04:05")
 	requestID := hookRequestIDFor(now)
 	uuid := hookUUIDFor(now)
 	msg := "deepseek-v4.1-flash 超出频率限制，将在 " + reset + " UTC+8 重置，请稍后再试。继续使用。 (" + requestID + "/" + uuid + ")"
