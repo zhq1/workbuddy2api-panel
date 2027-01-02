@@ -231,6 +231,14 @@ func (r *shiftDisplayReader) reloadIfChanged() bool {
 	}
 
 	// 模型限额：只展示未到期的 resetAt，按恢复时刻升序，最多 8 行。
+	//
+	// 对齐 Shift 0.10.21+ 的采集口径（3c87ad9 / ISS-12）：
+	//   - `requestAt` 是该 429 请求自身的时刻（requestId UUIDv7 解码），Shift 落盘
+	//     一律有值；缺失 = 旧版本写下的「引用句假条目」，Shift 加载时直接丢弃，
+	//     这里同样跳过，宁可少显示不显示错的。
+	//   - 同账号同模型只留一条，`resetAt` 更晚者胜（与 Shift mergeRateLimitMaps
+	//     同口径）；来源不同也合并，展示层标注来源即可。
+	//   - 来源标签与 Shift 前端 SOURCE_LABELS 同一套字符串，未知来源不编造品牌。
 	rawRates, err := os.ReadFile(r.rates)
 	if err != nil {
 		r.logErr(err)
@@ -238,11 +246,13 @@ func (r *shiftDisplayReader) reloadIfChanged() bool {
 	}
 	var rateState struct {
 		Events []struct {
-			AccountID string `json:"accountId"`
-			Model     string `json:"model"`
-			ResetAt   int64  `json:"resetAt"`
-			Source    string `json:"source"`
-			HitCount  int    `json:"hitCount"`
+			AccountID   string `json:"accountId"`
+			Model       string `json:"model"`
+			ResetAt     int64  `json:"resetAt"`
+			FirstSeenAt int64  `json:"firstSeenAt"`
+			HitCount    int    `json:"hitCount"`
+			Source      string `json:"source"`
+			RequestAt   int64  `json:"requestAt"`
 		} `json:"events"`
 	}
 	if err := json.Unmarshal(rawRates, &rateState); err != nil {
@@ -250,40 +260,44 @@ func (r *shiftDisplayReader) reloadIfChanged() bool {
 		return false
 	}
 	now := time.Now().UnixMilli()
-	byUIDRates := map[string][]pool.RateLimitedModel{}
+	type rateKey struct{ uid, model string }
+	byUIDRates := map[rateKey]*pool.RateLimitedModel{}
 	for _, e := range rateState.Events {
-		if e.ResetAt <= now || e.Model == "" {
+		if e.ResetAt <= now || e.Model == "" || e.RequestAt <= 0 {
 			continue
 		}
 		uid := acct2uid[e.AccountID]
 		if uid == "" {
 			continue
 		}
-		// Shift 的 source 是内部标识（workbuddy-cn 等），截图口径统一显示「来自 WorkBuddy」。
-		source := "WorkBuddy"
-		if e.Source != "" && e.Source != "workbuddy-cn" {
-			source = e.Source
-		}
 		reset := time.UnixMilli(e.ResetAt)
-		byUIDRates[uid] = append(byUIDRates[uid], pool.RateLimitedModel{
+		row := &pool.RateLimitedModel{
 			Model:   e.Model,
 			Kind:    "rate_limit",
 			Until:   reset,
 			ResetAt: reset,
-			Reason:  "来自 " + source,
-		})
-	}
-	for uid, rows := range byUIDRates {
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].ResetAt.Equal(rows[j].ResetAt) {
-				return rows[i].Model < rows[j].Model
-			}
-			return rows[i].ResetAt.Before(rows[j].ResetAt)
-		})
-		if len(rows) > shiftDisplayMaxRows {
-			rows = rows[:shiftDisplayMaxRows]
+			Reason:  shiftRateReason(e.Source, e.HitCount, e.RequestAt),
 		}
+		key := rateKey{uid: uid, model: e.Model}
+		if prev, ok := byUIDRates[key]; !ok || reset.After(prev.ResetAt) {
+			byUIDRates[key] = row
+		}
+	}
+	merged := map[string][]pool.RateLimitedModel{}
+	for key, row := range byUIDRates {
+		merged[key.uid] = append(merged[key.uid], *row)
+	}
+	for uid, rows := range merged {
 		if d := byUID[uid]; d != nil {
+			sort.Slice(rows, func(i, j int) bool {
+				if rows[i].ResetAt.Equal(rows[j].ResetAt) {
+					return rows[i].Model < rows[j].Model
+				}
+				return rows[i].ResetAt.Before(rows[j].ResetAt)
+			})
+			if len(rows) > shiftDisplayMaxRows {
+				rows = rows[:shiftDisplayMaxRows]
+			}
 			d.RateLimited = rows
 		}
 	}
@@ -292,4 +306,43 @@ func (r *shiftDisplayReader) reloadIfChanged() bool {
 	r.sig = sig
 	r.lastErr = ""
 	return len(r.byUID) > 0
+}
+
+// shiftRateSourceLabel 限流来源标签：与 Shift 前端 SOURCE_LABELS 同一套字符串
+// （status-chips.tsx）。未知来源按 Shift 口径显示「其它客户端」，不猜品牌；
+// 空来源是旧版状态文件的遗留形态，兜底成「Shift 台账」而不是编造 WorkBuddy。
+func shiftRateSourceLabel(source string) string {
+	switch source {
+	case "workbuddy-cn":
+		return "WorkBuddy"
+	case "workbuddy-ai":
+		return "WorkBuddy 国际版"
+	case "codebuddy-cli":
+		return "CodeBuddy CLI"
+	case "codebuddy-ide":
+		return "CodeBuddy IDE"
+	case "codebuddy-cn-ide":
+		return "CodeBuddy CN IDE"
+	case "vscode-ext":
+		return "VS Code 插件"
+	case "quota-api":
+		return "官方额度"
+	case "":
+		return "Shift 台账"
+	default:
+		return "其它客户端"
+	}
+}
+
+// shiftRateReason 组装限流行的来源补充：来源标签 + 命中次数 + 真实 429 请求时刻。
+// 只进 tooltip（前端把 reason 拼进 title），不占行内空间。
+func shiftRateReason(source string, hitCount int, requestAt int64) string {
+	reason := "来自 " + shiftRateSourceLabel(source)
+	if hitCount > 1 {
+		reason += " · 命中 " + strconv.Itoa(hitCount) + " 次"
+	}
+	if requestAt > 0 {
+		reason += " · 请求 " + time.UnixMilli(requestAt).Format("01-02 15:04")
+	}
+	return reason
 }

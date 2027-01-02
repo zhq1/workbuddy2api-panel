@@ -51,9 +51,9 @@ func shiftDisplaySnaps(now int64) string {
 
 func shiftDisplayRates(now int64) string {
 	return `{"events":[
- {"accountId":"acct-a","model":"hy4flash-free","resetAt":` + strconv.FormatInt(now+6*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":1},
- {"accountId":"acct-a","model":"hy4flash","resetAt":` + strconv.FormatInt(now+5*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":2},
- {"accountId":"acct-b","model":"hy4flash-free","resetAt":` + strconv.FormatInt(now+2*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":3}
+ {"accountId":"acct-a","model":"hy4flash-free","resetAt":` + strconv.FormatInt(now+6*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":1,"requestAt":` + strconv.FormatInt(now-30*60*1000, 10) + `},
+ {"accountId":"acct-a","model":"hy4flash","resetAt":` + strconv.FormatInt(now+5*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":2,"requestAt":` + strconv.FormatInt(now-20*60*1000, 10) + `},
+ {"accountId":"acct-b","model":"hy4flash-free","resetAt":` + strconv.FormatInt(now+2*60*60*1000, 10) + `,"source":"workbuddy-cn","hitCount":3,"requestAt":` + strconv.FormatInt(now-10*60*1000, 10) + `}
 ]}`
 }
 
@@ -115,8 +115,8 @@ func TestShiftDisplayReaderSkipsExpiredRows(t *testing.T) {
 	cfg, dir := shiftDisplayTestCfg(t)
 	now := time.Now().UnixMilli()
 	rates := `{"events":[
- {"accountId":"acct-a","model":"expired","resetAt":` + strconv.FormatInt(now-1000, 10) + `,"source":"workbuddy-cn"},
- {"accountId":"acct-a","model":"future","resetAt":` + strconv.FormatInt(now+time.Hour.Milliseconds(), 10) + `,"source":"workbuddy-cn"}
+ {"accountId":"acct-a","model":"expired","resetAt":` + strconv.FormatInt(now-1000, 10) + `,"source":"workbuddy-cn","requestAt":` + strconv.FormatInt(now-2000, 10) + `},
+ {"accountId":"acct-a","model":"future","resetAt":` + strconv.FormatInt(now+time.Hour.Milliseconds(), 10) + `,"source":"workbuddy-cn","requestAt":` + strconv.FormatInt(now-1000, 10) + `}
 ]}`
 	writeShiftDisplayFixtures(t, dir, shiftDisplayAccounts, `[]`, rates, shiftDisplayLinks)
 	r := newShiftDisplayReader(cfg)
@@ -133,7 +133,8 @@ func TestShiftDisplayReaderCapsRows(t *testing.T) {
 	var events []string
 	for i := 0; i < 12; i++ {
 		events = append(events, `{"accountId":"acct-a","model":"m`+strconv.Itoa(i)+`","resetAt":`+
-			strconv.FormatInt(now+int64(i+1)*time.Hour.Milliseconds(), 10)+`,"source":"workbuddy-cn"}`)
+			strconv.FormatInt(now+int64(i+1)*time.Hour.Milliseconds(), 10)+`,"source":"workbuddy-cn","requestAt":`+
+			strconv.FormatInt(now-1000, 10)+`}`)
 	}
 	writeShiftDisplayFixtures(t, dir, shiftDisplayAccounts, `[]`, `{"events":[`+strings.Join(events, ",")+`]}`, shiftDisplayLinks)
 	a := newShiftDisplayReader(cfg).Info("uid-a")
@@ -237,4 +238,108 @@ func TestShiftDisplayReaderInfoReturnsCopy(t *testing.T) {
 	if len(b.RateLimited) != 2 || b.RateLimited[0].Model == "tampered" {
 		t.Fatalf("cache mutated by caller: %+v", b.RateLimited)
 	}
+}
+
+// SD-12：对齐 Shift 0.10.21+ 限流采集口径——来源标签、命中/请求时刻、
+// requestAt 缺失丢弃、同账号同模型取更晚 resetAt。
+func TestShiftDisplayReaderRateSemantics(t *testing.T) {
+	now := time.Now().UnixMilli()
+	ms := func(d time.Duration) string { return strconv.FormatInt(now+int64(d/time.Millisecond), 10) }
+	rates := `{"events":[
+ {"accountId":"acct-a","model":"m-cn","resetAt":` + ms(time.Hour) + `,"source":"workbuddy-cn","hitCount":2,"requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-ai","resetAt":` + ms(2*time.Hour) + `,"source":"workbuddy-ai","hitCount":1,"requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-cli","resetAt":` + ms(3*time.Hour) + `,"source":"codebuddy-cli","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-ide","resetAt":` + ms(4*time.Hour) + `,"source":"codebuddy-cn-ide","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-vscode","resetAt":` + ms(5*time.Hour) + `,"source":"vscode-ext","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-quota","resetAt":` + ms(6*time.Hour) + `,"source":"quota-api","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-weird","resetAt":` + ms(7*time.Hour) + `,"source":"new-client","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-legacy","resetAt":` + ms(8*time.Hour) + `,"requestAt":0},
+ {"accountId":"acct-a","model":"m-merge","resetAt":` + ms(9*time.Hour) + `,"source":"workbuddy-cn","requestAt":` + ms(-time.Hour) + `},
+ {"accountId":"acct-a","model":"m-merge","resetAt":` + ms(10*time.Hour) + `,"source":"workbuddy-ai","requestAt":` + ms(-time.Hour) + `}
+]}`
+
+	t.Run("SD-12-01..07 来源标签与命中/请求时刻", func(t *testing.T) {
+		cfg, dir := shiftDisplayTestCfg(t)
+		writeShiftDisplayFixtures(t, dir, shiftDisplayAccounts, `[]`, rates, shiftDisplayLinks)
+		a := newShiftDisplayReader(cfg).Info("uid-a")
+		if a == nil {
+			t.Fatal("info nil")
+		}
+		want := map[string]string{
+			"m-cn":     "来自 WorkBuddy · 命中 2 次",
+			"m-ai":     "来自 WorkBuddy 国际版",
+			"m-cli":    "来自 CodeBuddy CLI",
+			"m-ide":    "来自 CodeBuddy CN IDE",
+			"m-vscode": "来自 VS Code 插件",
+			"m-quota":  "来自 官方额度",
+			"m-weird":  "来自 其它客户端",
+		}
+		if len(a.RateLimited) != len(want)+1 { // +1 = m-merge 合并后的一条
+			t.Fatalf("rows=%d want %d: %+v", len(a.RateLimited), len(want)+1, a.RateLimited)
+		}
+		for _, row := range a.RateLimited {
+			prefix, ok := want[row.Model]
+			if row.Model == "m-merge" {
+				if !strings.HasPrefix(row.Reason, "来自 WorkBuddy 国际版") {
+					t.Errorf("merge must keep later resetAt row, reason=%q", row.Reason)
+				}
+				continue
+			}
+			if !ok || !strings.HasPrefix(row.Reason, prefix) {
+				t.Errorf("%s reason=%q want prefix %q", row.Model, row.Reason, prefix)
+			}
+			if !strings.Contains(row.Reason, " · 请求 ") {
+				t.Errorf("%s reason must contain request time: %q", row.Model, row.Reason)
+			}
+		}
+	})
+
+	t.Run("SD-12-08 requestAt 缺失丢弃", func(t *testing.T) {
+		cfg, dir := shiftDisplayTestCfg(t)
+		writeShiftDisplayFixtures(t, dir, shiftDisplayAccounts, `[]`, rates, shiftDisplayLinks)
+		a := newShiftDisplayReader(cfg).Info("uid-a")
+		for _, row := range a.RateLimited {
+			if row.Model == "m-legacy" {
+				t.Fatalf("legacy entry without requestAt must be dropped: %+v", a.RateLimited)
+			}
+		}
+	})
+
+	t.Run("SD-12-09 同模型保留更晚 resetAt", func(t *testing.T) {
+		cfg, dir := shiftDisplayTestCfg(t)
+		writeShiftDisplayFixtures(t, dir, shiftDisplayAccounts, `[]`, rates, shiftDisplayLinks)
+		a := newShiftDisplayReader(cfg).Info("uid-a")
+		var merges int
+		for _, row := range a.RateLimited {
+			if row.Model == "m-merge" {
+				merges++
+				want := time.UnixMilli(now + int64(10*time.Hour/time.Millisecond))
+				if !row.ResetAt.Equal(want) {
+					t.Errorf("merge resetAt=%v want %v", row.ResetAt, want)
+				}
+			}
+		}
+		if merges != 1 {
+			t.Fatalf("m-merge rows=%d want 1", merges)
+		}
+	})
+
+	t.Run("SD-12-13 来源标签映射完备", func(t *testing.T) {
+		cases := map[string]string{
+			"workbuddy-cn":     "WorkBuddy",
+			"workbuddy-ai":     "WorkBuddy 国际版",
+			"codebuddy-cli":    "CodeBuddy CLI",
+			"codebuddy-ide":    "CodeBuddy IDE",
+			"codebuddy-cn-ide": "CodeBuddy CN IDE",
+			"vscode-ext":       "VS Code 插件",
+			"quota-api":        "官方额度",
+			"":                 "Shift 台账",
+			"unknown-src":      "其它客户端",
+		}
+		for src, want := range cases {
+			if got := shiftRateSourceLabel(src); got != want {
+				t.Errorf("label(%q)=%q want %q", src, got, want)
+			}
+		}
+	})
 }
